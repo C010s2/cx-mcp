@@ -28,7 +28,7 @@ const server = new McpServer(
     "cx_submit_homework 提交。answer 值格式: 单选单个大写字母; 多选字母升序连写; " +
     "判断 Right/Wrong; 填空见 get 返回的说明; 简答/富文本=HTML。提交会用 pyFlag=3 真实交卷, " +
     "拿不准时先 dryRun:true 看将发送的请求体。" +
-    "登录: 未登录时业务工具返回 {error:'NOT_LOGGED_IN',...}。恢复方式二选一: " +
+    "资料: cx_list_materials 看目录, cx_download_materials 递归下载到本地。登录: 未登录时业务工具返回 {error:'NOT_LOGGED_IN',...}。恢复方式二选一: " +
     "① cx_login_start 启动本机浏览器登录(无账密则用户在窗口里扫码/登录), cx_login_status 轮询, " +
     "成功后 cookie+UA 自动保存; ② 你自行获取 Cookie 后 cx_set_cookies 交付(建议带 userAgent)。" },
 );
@@ -120,6 +120,30 @@ server.registerTool("cx_upload_attachment", {
     filePath: z.string().describe("本地文件绝对路径"),
   },
 }, async (a) => text(await cx.uploadAttachment(a)));
+
+
+server.registerTool("cx_list_materials", {
+  title: "列出课程资料",
+  description: "列出课程「资料」模块的内容(默认根层; 可指定 folderName/folderId 进入某个文件夹): 文件夹列表 + 文件列表(id/名称/类型/objectId/是否可下载)。",
+  inputSchema: {
+    courseId: z.string(), classId: z.string(), cpi: z.string(),
+    folderName: z.string().optional().describe("文件夹名(模糊匹配)"),
+    folderId: z.string().optional().describe("文件夹 id(优先)"),
+  },
+}, async (a) => text(await cx.listMaterials(a)));
+
+server.registerTool("cx_download_materials", {
+  title: "下载课程资料",
+  description: "把课程资料下载到本地。默认下载所有非空文件夹(递归含子文件夹); 指定 folderName/folderId 则只下该文件夹。保持文件夹层级结构, 文件名自动补扩展名。返回下载清单与失败列表。",
+  inputSchema: {
+    courseId: z.string(), classId: z.string(), cpi: z.string(),
+    destDir: z.string().describe("本地保存目录(绝对路径)"),
+    folderName: z.string().optional().describe("只下载该文件夹(模糊匹配)"),
+    folderId: z.string().optional().describe("只下载该文件夹 by id"),
+    includeRootFiles: z.boolean().default(false).describe("是否也下载根层散文件"),
+    maxFiles: z.number().default(500).describe("单次下载文件数上限(防误操作)"),
+  },
+}, async (a) => text(await cx.downloadMaterials(a)));
 
 server.registerTool("cx_submit_homework", {
   title: "提交作业",

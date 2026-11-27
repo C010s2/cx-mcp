@@ -55,6 +55,13 @@ npm install
         ⑤ cx_submit_homework  提交（拿不准先 dryRun: true）
 ```
 
+**下载课程资料**：告诉 agent「把 XX 课的资料下到 D:\资料」即可：
+
+```text
+cx_list_materials（看根层文件夹/文件）
+→ cx_download_materials（destDir 必填；默认递归全部非空文件夹，也可 folderName 指定一个）
+```
+
 ## 🔑 登录
 
 未登录时，任何业务工具返回 `{ "error": "NOT_LOGGED_IN", "need": { … } }`。两种恢复方式：
@@ -103,6 +110,8 @@ agent 自己拿到含 `_uid / UID / vc3 / uf / _d` 的整段 Cookie 请求头字
 | `cx_get_attachment_download` | 按 objectid 解析附件下载直链（带签名） |
 | `cx_upload_attachment` | 上传本地文件/图片作为答案，返回可直接拼入答案的 answerHtml |
 | `cx_submit_homework` | 提交作业（`pyFlag=3` 真实交卷；`dryRun: true` 只生成请求体） |
+| `cx_list_materials` | 列出课程资料（文件夹/文件，支持指定 folderName/folderId） |
+| `cx_download_materials` | 把资料文件夹**递归下载到本地**（默认全部非空文件夹；保持层级；返回清单与失败项） |
 
 ## 📄 License
 

@@ -507,3 +507,171 @@ export async function submitHomework({ courseId, classId, cpi, workId, answerId,
     nextHint: resp && resp.url ? `成功后服务端跳转: ${resp.url}` : "",
   };
 }
+
+// ---------- 课程资料(资料模块) ----------
+// 协议(逆向定案): 服务端渲染 HTML 列表; 文件夹递归用 dataName/dataId/enc;
+// 下载 = batchDownload 用 dataId 逗号串换 cldisk 直链 → 带 UA+Referer 下载。
+function parseDatalist(html) {
+  const val = (id) => (html.match(new RegExp(`id="${id}"[^>]*value="([^"]*)"`)) || [])[1] || "";
+  const items = [];
+  for (const m of html.matchAll(/<ul[^>]*dataBody_td[^>]*>/g)) {
+    const tag = m[0];
+    if (!tag.includes("tabindex")) continue;
+    const g = (k) => (tag.match(new RegExp(`${k}="([^"]*)"`, "i")) || [])[1] || "";
+    const type = g("type");
+    const name = unescapeHtml(g("dataName"));
+    const id = g("id");
+    if (!id || !name) continue;
+    items.push({ name, type, id, objectId: g("objectId"), isFolder: type === "afolder", canDownload: g("isdown") === "1" });
+  }
+  return {
+    items,
+    page: { size: +val("datalistSize") || items.length, cur: +val("currentPageNo") || 1, total: +val("totalPage") || 1 },
+    enc: val("enc"),
+    t: val("t"),
+  };
+}
+
+async function courseStuContext({ courseId, classId, cpi }) {
+  const s1 = await text(`${HOSTS.mooc1}/mooc-ans/visit/stucoursemiddle?courseid=${courseId}&clazzid=${classId}&cpi=${cpi}&v=2&ismooc2=1`, { redirect: "manual" });
+  const loc = s1.location || "";
+  const stuUrl = loc.startsWith("http") ? loc : HOSTS.shell + loc;
+  const enc = (stuUrl.match(/[?&]enc=([0-9a-f]{32})/) || [])[1] || "";
+  const t = (stuUrl.match(/[?&]t=(\d+)/) || [])[1] || "";
+  if (!enc || !t) throw new Error(`课程壳页未解析出 enc/t (location=${loc.slice(0, 120)})`);
+  return { stuUrl, enc, t };
+}
+
+function datalistUrl({ courseId, classId, cpi, enc, t, page = 1, dataName = "", dataId = "", parent = "" }) {
+  return `${HOSTS.shell}/mooc2-ans/coursedata/stu-datalist?courseid=${courseId}&clazzid=${classId}&cpi=${cpi}&ut=s&t=${t}` +
+    `&enc=${enc}&pages=${page}&type=1&dataName=${encodeURIComponent(dataName)}&dataId=${dataId}&order=&parent=${encodeURIComponent(parent)}&flag=0&microTopicId=0`;
+}
+
+export async function listMaterials({ courseId, classId, cpi, folderName, folderId, parent = "" }) {
+  const _gate = await ensureLogin();
+  if (_gate) return _gate;
+  const ctx = await courseStuContext({ courseId, classId, cpi });
+  await humanPause();
+  let dataName = "", dataId = "", curEnc = ctx.enc, parentChain = parent;
+  if (folderName || folderId) {
+    const root = await fetchDatalistPages({ courseId, classId, cpi, enc: ctx.enc, t: ctx.t });
+    curEnc = root.enc || ctx.enc;
+    const target = root.items.find(it => it.isFolder && ((folderId && it.id === String(folderId)) || (folderName && it.name.includes(folderName))));
+    if (!target) throw new Error(`根层未找到文件夹: ${folderName || folderId}; 现有: ${root.items.filter(i => i.isFolder).map(i => i.name).join(",") || "(无)"}`);
+    dataName = target.name; dataId = target.id; parentChain = "";
+  }
+  const res = await fetchDatalistPages({ courseId, classId, cpi, enc: curEnc, t: ctx.t, dataName, dataId, parent: parentChain });
+  return {
+    enc: res.enc,
+    count: res.items.length,
+    folders: res.items.filter(i => i.isFolder).map(i => ({ id: i.id, name: i.name })),
+    files: res.items.filter(i => !i.isFolder).map(i => ({ id: i.id, name: i.name, type: i.type, objectId: i.objectId, canDownload: i.canDownload })),
+  };
+}
+
+async function fetchDatalistPages({ courseId, classId, cpi, enc, t, dataName = "", dataId = "", parent = "" }) {
+  const items = [];
+  let encNow = enc, page = 1, total = 1;
+  do {
+    const u = datalistUrl({ courseId, classId, cpi, enc: encNow, t, page, dataName, dataId, parent });
+    const r = await text(u, { referer: `${HOSTS.shell}/` });
+    if (r.status !== 200 || r.text.length < 500) throw new Error(`资料列表 HTTP ${r.status} (len=${r.text.length})`);
+    const parsed = parseDatalist(r.text);
+    items.push(...parsed.items);
+    if (parsed.enc) encNow = parsed.enc;
+    total = parsed.page.total || 1;
+    page++;
+    await humanPause();
+  } while (page <= total);
+  return { items, enc: encNow };
+}
+
+async function collectFiles({ courseId, classId, cpi, enc, t, dataName = "", dataId = "", parentChain = "", relPath = "", acc = [], depth = 0 }) {
+  if (depth > 8) return acc;
+  const res = await fetchDatalistPages({ courseId, classId, cpi, enc, t, dataName, dataId, parent: parentChain });
+  for (const it of res.items) {
+    if (it.isFolder) {
+      const child = await collectFiles({
+        courseId, classId, cpi, enc: res.enc || enc, t,
+        dataName: it.name, dataId: it.id,
+        parentChain: parentChain ? `${parentChain},${dataId}` : dataId,
+        relPath: relPath ? `${relPath}/${it.name}` : it.name,
+        acc, depth: depth + 1,
+      });
+      acc = child;
+    } else if (it.canDownload) {
+      acc.push({ ...it, relPath });
+    }
+  }
+  return acc;
+}
+
+async function batchDownloadUrls({ courseId, classId, dataIds }) {
+  const u = `${HOSTS.shell}/mooc2-ans/coursedata/batchDownload?dataId=${dataIds.join(",")}&courseId=${courseId}&classId=${classId}&ut=s`;
+  const r = await text(u, { referer: `${HOSTS.shell}/mooc2-ans/coursedata/stu-datalist?courseid=${courseId}` });
+  let urls;
+  try { urls = JSON.parse(r.text); } catch { throw new Error(`batchDownload 非 JSON: ${r.text.slice(0, 150)}`); }
+  if (!Array.isArray(urls)) throw new Error(`batchDownload 返回非数组: ${String(r.text).slice(0, 150)}`);
+  return urls;
+}
+
+export async function downloadMaterials({ courseId, classId, cpi, destDir, folderName, folderId, includeRootFiles = false, maxFiles = 500 }) {
+  const _gate = await ensureLogin();
+  if (_gate) return _gate;
+  if (!destDir) throw new Error("destDir 必填(本地保存目录绝对路径)");
+  const ctx = await courseStuContext({ courseId, classId, cpi });
+  await humanPause();
+  const root = await fetchDatalistPages({ courseId, classId, cpi, enc: ctx.enc, t: ctx.t });
+  const rootEnc = root.enc || ctx.enc;
+  const all = [];
+  if (includeRootFiles) {
+    all.push(...root.items.filter(i => !i.isFolder && i.canDownload).map(f => ({ ...f, relPath: "" })));
+  }
+  let folders;
+  if (folderName || folderId) {
+    const tg = root.items.find(i => i.isFolder && ((folderId && i.id === String(folderId)) || (folderName && i.name.includes(folderName))));
+    if (!tg) throw new Error(`根层未找到文件夹: ${folderName || folderId}`);
+    folders = [tg];
+  } else {
+    folders = root.items.filter(i => i.isFolder);
+  }
+  const emptyFolders = [];
+  for (const fd of folders) {
+    const got = await collectFiles({ courseId, classId, cpi, enc: rootEnc, t: ctx.t, dataName: fd.name, dataId: fd.id, parentChain: "", relPath: fd.name });
+    all.push(...got);
+    if (got.length === 0) emptyFolders.push(fd.name);
+  }
+  if (all.length > maxFiles) throw new Error(`文件数 ${all.length} 超过上限 ${maxFiles}, 请分批指定文件夹`);
+  if (all.length === 0) return { downloaded: [], emptyFolders, note: "没有可下载文件" };
+  fs.mkdirSync(destDir, { recursive: true });
+  const downloaded = [], failed = [];
+  const CHUNK = 20;
+  for (let i = 0; i < all.length; i += CHUNK) {
+    const chunk = all.slice(i, i + CHUNK);
+    await humanPause();
+    let urls;
+    try { urls = await batchDownloadUrls({ courseId, classId, dataIds: chunk.map(f => f.id) }); }
+    catch (e) { failed.push(...chunk.map(f => ({ name: f.name, error: `换链失败: ${String(e).slice(0, 100)}` }))); continue; }
+    for (let k = 0; k < chunk.length; k++) {
+      const f = chunk[k], url = urls[k];
+      if (!url) { failed.push({ name: f.name, error: "无对应直链" }); continue; }
+      try {
+        const res = await fetch(url, { headers: { "User-Agent": COOKIE_UA || DEFAULT_UA, Referer: `${HOSTS.shell}/mooc2-ans/coursedata/stu-datalist?courseid=${courseId}` } });
+        if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+        const buf = Buffer.from(await res.arrayBuffer());
+        let fn = f.name;
+        const ext = String(f.type || "").toLowerCase();
+        if (ext && !fn.toLowerCase().endsWith("." + ext)) fn = `${fn}.${ext}`;
+        const dir = path.join(destDir, f.relPath || "");
+        fs.mkdirSync(dir, { recursive: true });
+        const fp = path.join(dir, fn.replace(/[\/:*?"<>|]/g, "_"));
+        fs.writeFileSync(fp, buf);
+        downloaded.push({ name: fn, path: fp, bytes: buf.length });
+      } catch (e) {
+        failed.push({ name: f.name, error: String(e).slice(0, 120) });
+      }
+      await sleep(80);
+    }
+  }
+  return { destDir, total: all.length, downloaded, failed, emptyFolders };
+}
