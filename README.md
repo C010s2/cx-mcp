@@ -111,7 +111,7 @@ agent 自己拿到含 `_uid / UID / vc3 / uf / _d` 的整段 Cookie 请求头字
 | `cx_upload_attachment` | 上传本地文件/图片作为答案，返回可直接拼入答案的 answerHtml |
 | `cx_submit_homework` | 提交作业（`pyFlag=3` 真实交卷；`dryRun: true` 只生成请求体） |
 | `cx_list_materials` | 列出课程资料（文件夹/文件，支持指定 folderName/folderId） |
-| `cx_download_materials` | 把资料文件夹**递归下载到本地**（默认全部非空文件夹；保持层级；返回清单与失败项） |
+| `cx_download_materials` | 把资料**递归下载到本地**（默认全部非空文件夹，或指定 folderName/folderId，或 `onlyRootFiles` 只下根层散文件）。支持 doc/docx/pdf/ppt/pptx/xls/xlsx/rar/zip 等按服务端类型自动识别；video 类为外链课集，跳过并在 `skippedLinks` 返回链接；老文件自动走文档转换通道兜底 |
 
 ## 📄 License
 

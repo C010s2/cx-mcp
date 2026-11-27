@@ -141,6 +141,7 @@ server.registerTool("cx_download_materials", {
     folderName: z.string().optional().describe("只下载该文件夹(模糊匹配)"),
     folderId: z.string().optional().describe("只下载该文件夹 by id"),
     includeRootFiles: z.boolean().default(false).describe("是否也下载根层散文件"),
+    onlyRootFiles: z.boolean().default(false).describe("只下载根层散文件(不碰文件夹)"),
     maxFiles: z.number().default(500).describe("单次下载文件数上限(防误操作)"),
   },
 }, async (a) => text(await cx.downloadMaterials(a)));
