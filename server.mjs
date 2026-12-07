@@ -32,7 +32,7 @@ const server = new McpServer(
     "判断 Right/Wrong; 填空见 get 返回的说明; 简答/富文本=HTML。提交会用 pyFlag=3 真实交卷, " +
     "拿不准时先 dryRun:true 看将发送的请求体。" +
     "章节任务流程: cx_list_chapters → cx_list_chapter_tasks 看任务点 → cx_run_chapter 后台串行执行" +
-    "(文档打开即完成; 视频用无头浏览器 1x 真实播放, 绝不快进/并行) → cx_chapter_status 轮询进度。" +
+    "(文档打开即完成; 视频用无头浏览器 1x 真实播放, 绝不快进/并行; 图书按每页停留时间翻到末页) → cx_chapter_status 轮询进度。" +
     "遇到测验任务会停下并返回题目: 你写完答案后调 cx_submit_chapter_quiz, 交卷成功后会自动继续剩余任务。" +
     "视频中途若弹出驻点题会暂停并返回题面, 用 cx_chapter_checkpoint_answer 作答后自动续播。" +
     "资料: cx_list_materials 看目录, cx_download_materials 递归下载到本地。登录: 未登录时业务工具返回 {error:'NOT_LOGGED_IN',...}。恢复方式二选一: " +
@@ -161,7 +161,7 @@ server.registerTool("cx_list_chapters", {
 
 server.registerTool("cx_list_chapter_tasks", {
   title: "列出章节任务点",
-  description: "列出某小节全部任务点: 类型(video/document/work)、名称、jobid、是否已完成、视频时长、测验 workid。只读。",
+  description: "列出某小节全部任务点: 类型(video/document/work/book)、名称、jobid、是否已完成、视频时长、图书页码、测验 workid。只读。",
   inputSchema: {
     courseId: z.string(), classId: z.string(), cpi: z.string(),
     knowledgeid: z.string().describe("小节 id(cx_list_chapters 返回)"),
@@ -170,11 +170,11 @@ server.registerTool("cx_list_chapter_tasks", {
 
 server.registerTool("cx_run_chapter", {
   title: "串行执行章节任务",
-  description: "按任务点顺序串行执行(不会跳过未完成任务): 文档打开即完成; 视频用本机无头 Chrome/Edge 1x 真实播放(不并行、不快进、不拖拽); 遇到测验任务会停下返回题目。本调用立即返回 job 快照, 用 cx_chapter_status 轮询。注意: 会真实产生学习记录与完成状态。",
+  description: "按任务点顺序串行执行(不会跳过未完成任务): 文档打开即完成; 视频用本机无头 Chrome/Edge 1x 真实播放(不并行、不快进、不拖拽); 图书按教师设置的每页停留时间翻到末页; 遇到测验任务会停下返回题目。本调用立即返回 job 快照, 用 cx_chapter_status 轮询。注意: 会真实产生学习记录与完成状态。",
   inputSchema: {
     courseId: z.string(), classId: z.string(), cpi: z.string(),
     knowledgeid: z.string(),
-    types: z.array(z.enum(["video", "document", "work"])).optional().describe("只做指定类型(默认全部)"),
+    types: z.array(z.enum(["video", "document", "work", "book"])).optional().describe("只做指定类型(默认全部)"),
   },
 }, async (a) => text(await runner.startChapterJob(a)));
 

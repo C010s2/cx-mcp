@@ -372,6 +372,138 @@ async function verify(courseId, classId, cpi, knowledgeid, jobid) {
   return verifyTaskPassed({ courseId, classId, cpi, knowledgeid, jobid });
 }
 
+// ---------- 图书任务点 (insertbook) ----------
+// 机制: 阅读器翻到 end 页时回调 /mooc-ans/job/book; timing 只是每页最少停留秒数。
+// 阅读器跨域(readsvr-fanya), 无下一页按钮: 点击阅读器右半屏翻页; 页码读 innerbook 的 currpage。
+async function findInnerbookFrame(page, jobid) {
+  for (const f of page.frames()) {
+    if (!/\/ananas\/modules\/innerbook\/index\.html/.test(f.url())) continue;
+    const jid = await f.evaluate(() => {
+      try { return window.frameElement && window.frameElement.getAttribute("jobid"); } catch { return null; }
+    }).catch(() => null);
+    if (String(jid) === String(jobid)) return f;
+  }
+  return null;
+}
+
+async function findBookReaderFrame(page) {
+  for (let i = 0; i < 40; i++) {
+    const f = page.frames().find(x => /readsvr-fanya\.sslibrary\.com/.test(x.url()) && (/[?&]view=3(?:&|$)/.test(x.url()) || /[?&]gopage=false(?:&|$)/.test(x.url())));
+    if (f) return f;
+    await sleep(500);
+  }
+  return null;
+}
+
+async function bookCurrPage(innerFrame) {
+  if (!innerFrame) return 0;
+  return await innerFrame.evaluate(() => {
+    const c = window.currpage;
+    if (c !== undefined && c !== null && c !== "") return parseInt(c, 10) || 0;
+    const f = document.querySelector("#dopagechange");
+    const m = f && f.src && f.src.match(/[?&]p=(\d+)/);
+    return m ? parseInt(m[1], 10) : 0;
+  }).catch(() => 0);
+}
+
+async function flipBookNext(readerFrame) {
+  const size = await readerFrame.evaluate(() => ({ w: window.innerWidth || 790, h: window.innerHeight || 965 })).catch(() => ({ w: 790, h: 965 }));
+  const x = Math.max(30, Math.round(size.w * 0.82));
+  const y = Math.max(30, Math.round(size.h * 0.5));
+  try {
+    await readerFrame.locator("body").click({ position: { x, y }, force: true, timeout: 8000 });
+    return true;
+  } catch {}
+  // 兜底: 在阅读器内派发右半屏 MouseEvent(平台 click 处理器只用 pageX)
+  try {
+    await readerFrame.evaluate(({ x, y }) => {
+      const el = document.querySelector(".reader") || document.body;
+      const r = el.getBoundingClientRect();
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: r.left + x, clientY: r.top + y, pageX: r.left + x, pageY: r.top + y }));
+    }, { x, y });
+    return true;
+  } catch { return false; }
+}
+
+export async function readBookTask({ courseId, classId, cpi, knowledgeid, task, onState = () => {}, shouldStop = () => false }) {
+  const page = await getPage();
+  await openCards(page, { courseId, classId, cpi, knowledgeid });
+  const end = Number(task.endPage) || 0;
+  if (!end) throw new Error(`图书任务缺少 end 页 (jobid=${task.jobid})`);
+
+  // 确保任务书的 innerbook iframe 已加载
+  let innerFrame = null, readerFrame = null;
+  for (let i = 0; i < 30; i++) {
+    innerFrame = await findInnerbookFrame(page, task.jobid);
+    if (innerFrame) break;
+    await sleep(700);
+  }
+  if (!innerFrame) throw new Error(`未找到 jobid=${task.jobid} 的 innerbook iframe`);
+  // 点击图书任务点区域, 确保模块开始加载(无“去阅读”按钮, 加载即渲染)
+  await page.evaluate((jid) => {
+    const f = [...document.querySelectorAll("iframe[jobid]")].find(x => x.getAttribute("jobid") === jid);
+    if (f) { f.scrollIntoView({ block: "center" }); f.click(); }
+  }, String(task.jobid)).catch(() => {});
+
+  readerFrame = await findBookReaderFrame(page);
+  if (!readerFrame) throw new Error("图书阅读器 iframe 未出现 (readsvr-fanya)");
+
+  let p = await bookCurrPage(innerFrame);
+  while (!p && !shouldStop()) { await sleep(800); p = await bookCurrPage(innerFrame); }
+  onState({ phase: "reading", page: p, end });
+  if (p >= end) {
+    // 已在末页: 用平台自身的 book.jsp 桥触发一次 onchangepage(end)
+    await triggerBookChangePage(innerFrame, end).catch(() => {});
+  }
+
+  const timing = Math.max(3, Number(task.timing) || 10);
+  let lastFlipAt = 0;
+  let stalls = 0;
+  while (p < end) {
+    if (shouldStop()) return { status: "stopped", page: p, end };
+    if (lastFlipAt) {
+      const wait = lastFlipAt + timing * 1000 + 1200 - Date.now();
+      if (wait > 0) await sleep(wait);
+    } else {
+      await sleep(1200);
+    }
+    const ok = await flipBookNext(readerFrame);
+    lastFlipAt = Date.now();
+    if (!ok) { stalls++; } else { stalls = 0; }
+    let np = p;
+    for (let k = 0; k < 10; k++) {
+      await sleep(400);
+      np = await bookCurrPage(innerFrame);
+      if (np > p) break;
+    }
+    if (np > p) {
+      p = np;
+      onState({ phase: "reading", page: p, end });
+    } else {
+      onState({ phase: "reading_stall", page: p, end });
+      if (stalls >= 4) return { status: "error", error: `翻页未生效, 停在 p=${p}/${end}`, page: p, end };
+    }
+  }
+
+  // 到末页后服务端上报 + greenligth, 轮询任务点状态
+  for (let i = 0; i < 15; i++) {
+    await sleep(4000);
+    if (shouldStop()) return { status: "stopped", page: p, end };
+    const passed = await verify(courseId, classId, cpi, knowledgeid, task.jobid).catch(() => null);
+    if (passed) return { status: "passed", page: p, end, timing };
+  }
+  return { status: "not_passed", page: p, end, timing };
+}
+
+async function triggerBookChangePage(innerFrame, p) {
+  await innerFrame.evaluate((page) => {
+    const f = document.createElement("iframe");
+    f.style.display = "none";
+    f.src = `https://mooc1.chaoxing.com/ananas/book.jsp?f=changepage&p=${page}&t=5&time=${Date.now()}`;
+    document.body.appendChild(f);
+  }, p);
+}
+
 // 联调探针: 打开任务点并读播放器状态, 不做完整播放
 export async function probeVideoTask({ courseId, classId, cpi, knowledgeid, task, play = true }) {
   const page = await getPage();

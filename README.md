@@ -67,13 +67,14 @@ cx_list_materials（看根层文件夹/文件）
 ```text
 cx_list_chapters（拿 knowledgeid）
 → cx_list_chapter_tasks（看任务点/完成状态）
-→ cx_run_chapter（后台串行执行；文档打开即完成，视频无头浏览器 1x 真实播放）
+→ cx_run_chapter（后台串行执行；文档打开即完成，视频无头浏览器 1x 真实播放，图书按每页停留时间翻到末页）
 → cx_chapter_status（轮询进度）
    ├─ 遇到测验：返回题目 → 你写答案 → cx_submit_chapter_quiz → 自动继续剩余任务
    └─ 视频弹题：状态 waiting_checkpoint → cx_chapter_checkpoint_answer → 自动续播
 ```
 
 - 视频严格 1x、不跳转、不并行；任务之间有人味停顿。
+- 图书任务按教师设置的 `timing`（每页最少停留秒数）逐页翻到末页，翻页会触发平台的完成上报。
 - 题目若被 `font-cxsecret` 字体混淆，会按字形轮廓哈希自动还原成正常文本。
 - 同一时间只允许一个章节 job。
 
@@ -131,7 +132,7 @@ agent 自己拿到含 `_uid / UID / vc3 / uf / _d` 的整段 Cookie 请求头字
 | `cx_download_materials` | 把资料**递归下载到本地**（默认全部非空文件夹，或指定 folderName/folderId，或 `onlyRootFiles` 只下根层散文件）。支持 doc/docx/pdf/ppt/pptx/xls/xlsx/rar/zip 等按服务端类型自动识别；video 类为外链课集，跳过并在 `skippedLinks` 返回链接；老文件自动走文档转换通道兜底 |
 | `cx_list_chapters` | 列出课程全部小节（knowledgeid / 编号 / 标题） |
 | `cx_list_chapter_tasks` | 列出小节任务点（视频/文档/测验、jobid、完成状态、时长） |
-| `cx_run_chapter` | 后台按顺序串行完成本章任务：文档打开即完成；视频无头浏览器 1x 真实播放；测验停下返回题目 |
+| `cx_run_chapter` | 后台按顺序串行完成本章任务：文档打开即完成；视频无头浏览器 1x 真实播放；图书按每页停留时间翻到末页；测验停下返回题目 |
 | `cx_chapter_status` | 轮询当前 job（状态/当前任务/视频进度/已完成/待答测验/日志） |
 | `cx_chapter_stop` | 停止当前 job |
 | `cx_get_chapter_quiz` | 读取章节测验题目与令牌（自动还原字体混淆） |

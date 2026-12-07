@@ -155,6 +155,12 @@ export async function listChapterTasks({ courseId, classId, cpi, knowledgeid }) 
       otherInfo: a.otherInfo || "",
       workid: p.workid || "",
       worktype: p.worktype || "",
+      startPage: p.start ? Number(p.start) : undefined,
+      endPage: p.end ? Number(p.end) : undefined,
+      timing: p.timing ? Number(p.timing) : undefined,
+      readurl: p.readurl || "",
+      pdgurl: p.pdgurl || "",
+      bookname: p.bookname || "",
       ktoken: d.ktoken || "",
       _raw: undefined,
     };

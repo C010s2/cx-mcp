@@ -1,6 +1,6 @@
 {
   "name": "cx-mcp",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "xxt (cx) MCP server: homework, course materials, chapter task points (video/document/quiz)",
   "type": "module",
   "main": "server.mjs",

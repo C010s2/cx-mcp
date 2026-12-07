@@ -5,7 +5,7 @@
  * 视频一律 1x 真实播放, 不并行、不快进; 每个任务之间随机停顿。
  */
 import { listChapterTasks, completeDocumentTask, getChapterQuiz, verifyTaskPassed } from "./chapters.mjs";
-import { playVideoTask, browserState } from "./browser.mjs";
+import { playVideoTask, readBookTask, browserState } from "./browser.mjs";
 
 let JOB = null;
 let SEQ = 0;
@@ -28,6 +28,8 @@ export function chapterJobStatus() {
       phase: JOB.current.phase,
       t: JOB.current.t,
       d: JOB.current.d,
+      page: JOB.current.page,
+      end: JOB.current.end,
       paused: JOB.current.paused,
     } : null,
     done: JOB.done,
@@ -151,6 +153,34 @@ async function runJob() {
         return;
       }
       await sleep(jitter(2500, 6000));
+    } else if (task.type === "book") {
+      job.current.phase = "reading";
+      job.current.page = 0;
+      job.current.end = task.endPage || 0;
+      log(`[${i + 1}/${job.tasks.length}] 图书开始: ${task.bookname || task.name} (1-${task.endPage || "?"} 页, 每页至少 ${task.timing || 10}s)`);
+      const res = await readBookTask({
+        courseId: job.courseId, classId: job.classId, cpi: job.cpi, knowledgeid: job.knowledgeid, task,
+        shouldStop: () => job.stopRequested,
+        onState: (s) => {
+          if (!job.current) return;
+          if (s.phase) job.current.phase = s.phase;
+          if (s.page != null) job.current.page = s.page;
+          if (s.end != null) job.current.end = s.end;
+          job.updatedAt = Date.now();
+        },
+      });
+      if (job.stopRequested) { job.status = "stopped"; return; }
+      if (res.status === "passed") {
+        task.isPassed = true;
+        job.done.push({ jobid: task.jobid, name: task.name, type: task.type, result: "passed", page: res.page, end: res.end });
+        log(`图书完成: ${task.bookname || task.name} (到第 ${res.page} 页)`);
+      } else {
+        job.status = "error";
+        job.error = `图书未完成: ${task.bookname || task.name} → ${res.status}${res.error ? " " + res.error : ""} (p=${res.page || 0}/${res.end || task.endPage || "?"})`;
+        log(job.error);
+        return;
+      }
+      await sleep(jitter(2000, 4500));
     } else if (task.type === "document") {
       job.current.phase = "document";
       const r = await completeDocumentTask({ ...job, task });
