@@ -115,8 +115,11 @@ async function openCards(page, { courseId, classId, cpi, knowledgeid }) {
   const url = cardsUrl(courseId, classId, cpi, knowledgeid);
   if (page.url() !== url) {
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 });
-    await page.waitForTimeout(jitter(1200, 2200));
   }
+  // cards 页的任务 iframe 由页面脚本渲染, domcontentloaded 常常还没出现;
+  // 多视频章节尤其慢. 等至少一个任务点 iframe 再去找, 避免误报"未找到 jobid".
+  await page.waitForSelector("iframe.ans-attach-online, iframe.ans-module", { timeout: 8000 }).catch(() => {});
+  await page.waitForTimeout(jitter(500, 1200));
   return url;
 }
 
@@ -151,7 +154,7 @@ export async function openVideoTask(page, jobid, task = {}) {
   await el.click({ force: true }).catch(async () => {
     await page.evaluate((jid) => {
       const frames = [...document.querySelectorAll("iframe.ans-attach-online, iframe.ans-module")];
-      const f = frames.find(x => { try { return JSON.parse(x.getAttribute("data") || "{}").jobid === jid; } catch { return false; } });
+      const f = frames.find(x => { try { const d = JSON.parse(x.getAttribute("data") || "{}"); return String(d.jobid || d._jobid || x.getAttribute("jobid") || "") === jid; } catch { return false; } });
       if (f) { f.click(); f.dispatchEvent(new MouseEvent("click", { bubbles: true })); }
     }, String(jobid));
   });
@@ -179,7 +182,7 @@ export async function openVideoTask(page, jobid, task = {}) {
       const st = await cand.evaluate(videoStateExpr()).catch(() => null);
       if (st && durMatches(st.d)) { vframe = cand; break; }
     }
-    if (!vframe) {
+    if (!vframe && !ownFrame) {
       // 兜底: 元素 frame 失效时, 按上报时长在已出现的播放器 frame 中匹配
       for (const f of page.frames()) {
         if (!/\/ananas\/modules\/(video|audio)\/index\.html/.test(f.url())) continue;
@@ -200,7 +203,12 @@ function videoStateExpr() {
     const p = window.player || window.videoPlayer || null;
     const num = (x) => (typeof x === "function" ? x.call(p) : x);
     let t = v ? v.currentTime : null, d = v ? v.duration : null;
-    if ((t == null || !isFinite(t)) && p) { try { t = num(p.currentTime); d = num(p.duration); } catch {} }
+    if (p) {
+      try {
+        if (t == null || !isFinite(t)) t = num(p.currentTime);
+        if (d == null || !isFinite(d)) d = num(p.duration);
+      } catch {}
+    }
     return {
       t, d,
       paused: v ? v.paused : null,
@@ -213,7 +221,9 @@ function videoStateExpr() {
   };
 }
 
-// 通用驻点题探测: 播放器内 .ans-videoquiz(弹题) / 可见弹层 / quiz iframe
+// 弹题探测: 只认播放器内的 .ans-videoquiz。
+// 不能把所有可见 iframe/浮层都当弹题: 播放器还有字幕桥、广告、人脸核验等 iframe,
+// 误判会把正常播放暂停并索要一个无法作答的“题”。
 async function detectCheckpoint(page, vframe) {
   let inPlayer = null;
   try {
@@ -223,36 +233,26 @@ async function detectCheckpoint(page, vframe) {
         const s = getComputedStyle(el);
         return r.width > 80 && r.height > 40 && s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity) > 0.1;
       };
-      // 1) 视频弹题: .ans-videoquiz (隐藏空壳常见, 必须判宽高且落在视口内)
       const quiz = document.querySelector(".ans-videoquiz");
-      if (quiz && vis(quiz)) {
-        const qr = quiz.getBoundingClientRect();
-        if (qr.bottom > 0 && qr.right > 0 && qr.top < window.innerHeight && qr.left < window.innerWidth) {
-          const titleEl = quiz.querySelector(".ans-videoquiz-title, .title");
-          const opts = [...quiz.querySelectorAll(".ans-videoquiz-opt label, .ans-videoquiz-opt input")].map((el, i) => ({
-            index: i,
-            text: (el.innerText || el.value || "").trim(),
-            tag: el.tagName,
-          }));
-          return {
-            kind: "videoquiz",
-            title: titleEl ? (titleEl.innerText || "").trim().slice(0, 500) : "",
-            options: opts,
-            submit: !!document.querySelector("#videoquiz-submit"),
-            rawText: (quiz.innerText || "").slice(0, 800),
-          };
-        }
-      }
-      // 2) 其它可见弹层/iframe
-      const iframes = [...document.querySelectorAll("iframe")].filter(vis).map(f => ({ src: f.src, id: f.id, cls: String(f.className) }));
-      const overlays = [...document.querySelectorAll("div")].filter(d => vis(d) && /(quiz|question)/i.test(String(d.className) + " " + d.id)).slice(0, 6)
-        .map(d => ({ cls: String(d.className), id: d.id, text: (d.innerText || "").slice(0, 400) }));
-      return { iframes, overlays };
+      if (!quiz || !vis(quiz)) return null;
+      const qr = quiz.getBoundingClientRect();
+      if (!(qr.bottom > 0 && qr.right > 0 && qr.top < window.innerHeight && qr.left < window.innerWidth)) return null;
+      const titleEl = quiz.querySelector(".ans-videoquiz-title, .title");
+      const opts = [...quiz.querySelectorAll(".ans-videoquiz-opt label, .ans-videoquiz-opt input")].map((el, i) => ({
+        index: i,
+        text: (el.innerText || el.value || "").trim(),
+        tag: el.tagName,
+      }));
+      return {
+        kind: "videoquiz",
+        title: titleEl ? (titleEl.innerText || "").trim().slice(0, 500) : "",
+        options: opts,
+        submit: !!document.querySelector("#videoquiz-submit"),
+        rawText: (quiz.innerText || "").slice(0, 800),
+      };
     });
   } catch {}
-  if (inPlayer && inPlayer.kind === "videoquiz") return inPlayer;
-  if (inPlayer && (inPlayer.iframes.length || inPlayer.overlays.length)) return { kind: "popup", player: inPlayer };
-  return null;
+  return inPlayer;
 }
 
 // 作答视频弹题: value 可为选项字母("A")/序号/选项文本/"对"/"错"
@@ -306,13 +306,32 @@ async function answerVideoQuiz(vframe, value) {
   return r;
 }
 
+async function pauseVideo(vframe) {
+  try {
+    await vframe.evaluate(() => {
+      const v = document.querySelector("video, audio");
+      if (v) v.pause();
+    });
+  } catch {}
+}
+
+async function readVideoState(vframe, tries = 5) {
+  for (let i = 0; i < tries; i++) {
+    const s = await vframe.evaluate(videoStateExpr()).catch(() => null);
+    if (s && s.t != null) return s;
+    await sleep(400);
+  }
+  return null;
+}
+
 // 播放一条视频, 直到 >=92% 或服务端确认通过
 export async function playVideoTask(opts) {
   const { courseId, classId, cpi, knowledgeid, task, onState = () => {}, shouldStop = () => false, onCheckpoint = null } = opts;
   const page = await getPage();
   await openCards(page, { courseId, classId, cpi, knowledgeid });
   const vframe = await openVideoTask(page, task.jobid, task);
-  const state0 = await vframe.evaluate(videoStateExpr());
+  const state0 = await readVideoState(vframe);
+  if (!state0) throw new Error("播放器状态读取失败");
   onState({ phase: "player_loaded", duration: state0.d, ...state0 });
 
   // 点 video 起播(原生点击)
@@ -322,7 +341,8 @@ export async function playVideoTask(opts) {
     await video.click({ position: { x: 120, y: 80 }, force: true });
   } catch {}
   await sleep(1200);
-  let st = await vframe.evaluate(videoStateExpr());
+  let st = await readVideoState(vframe, 3);
+  if (!st) throw new Error("点击播放后读取播放器状态失败");
   if (st.paused) {
     try { await vframe.evaluate(() => { const v = document.querySelector("video, audio"); if (v) { v.playbackRate = 1; return v.play(); } }); } catch {}
   }
@@ -335,9 +355,9 @@ export async function playVideoTask(opts) {
   const duration = task.attDuration || st.d || 0;
 
   while (true) {
-    if (shouldStop()) return { status: "stopped" };
+    if (shouldStop()) { await pauseVideo(vframe); return { status: "stopped" }; }
     await sleep(jitter(1800, 3200));
-    st = await vframe.evaluate(videoStateExpr()).catch(() => null);
+    st = await readVideoState(vframe, 2);
     if (!st) {
       // 播放器 iframe 消失(可能已跳转/关闭) → 以服务端为准
       const passed = await verify(courseId, classId, cpi, knowledgeid, task.jobid);
@@ -368,15 +388,16 @@ export async function playVideoTask(opts) {
       let passed = null;
       while (Date.now() < deadline) {
         await sleep(jitter(8000, 12000));
-        if (shouldStop()) return { status: "stopped" };
+        if (shouldStop()) { await pauseVideo(vframe); return { status: "stopped" }; }
         passed = await verify(courseId, classId, cpi, knowledgeid, task.jobid).catch(() => null);
         if (passed) break;
-        const st2 = await vframe.evaluate(videoStateExpr()).catch(() => null);
+        const st2 = await readVideoState(vframe, 1);
         if (!st2) break;
       }
-      if (passed) return { status: "passed", t, d, duration };
+      if (passed) { await pauseVideo(vframe); return { status: "passed", t, d, duration }; }
       // 未通过但已到 92%: 继续播到结束再验一次
       if (!st.ended) continue;
+      await pauseVideo(vframe);
       return { status: "not_passed", t, d, duration };
     }
 
@@ -389,6 +410,7 @@ export async function playVideoTask(opts) {
     } else { lastT = t; stuckSince = Date.now(); }
 
     if (Date.now() - startedAt > (duration ? duration * 1000 * 2.2 + 300000 : 3 * 3600 * 1000)) {
+      await pauseVideo(vframe);
       return { status: "timeout", t, d, duration };
     }
   }

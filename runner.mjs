@@ -120,6 +120,7 @@ async function runJob() {
             new Promise(res => { job.checkpointResolver = res; }),
             (async () => { while (!job.stopRequested) await sleep(1000); })(),
           ]);
+          job.checkpointResolver = null;
           job.status = "running";
           job.checkpoint = null;
           job.checkpointActions = null;
@@ -248,14 +249,18 @@ export async function answerCheckpoint(value) {
   return r;
 }
 
-// 驻点题处理完后调用: 继续当前视频
+// 驻点题处理完后调用: 唤醒当前视频循环(不能另起 runJob, 否则会和旧循环并发播放)
 export async function resumeChapterJob() {
   if (!JOB) return { resumed: false, note: "没有 job" };
   if (JOB.status !== "waiting_checkpoint") return { resumed: false, status: JOB.status };
+  const resolve = JOB.checkpointResolver;
+  if (!resolve) return { resumed: false, status: JOB.status, note: "没有待唤醒的播放循环; 如需重试请重新 cx_run_chapter" };
+  JOB.checkpointResolver = null;
   JOB.status = "running";
   JOB.checkpoint = null;
-  JOB.stopRequested = false;
-  runJob().catch(e => { JOB.status = "error"; JOB.error = String(e).slice(0, 400); });
+  JOB.checkpointActions = null;
+  JOB.updatedAt = Date.now();
+  resolve();
   return { resumed: true };
 }
 
