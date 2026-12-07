@@ -59,11 +59,22 @@ async function launch() {
     "--no-first-run",
     "--no-default-browser-check",
   ];
+  // 本机适配(维护者本地补丁, 非上游代码): 无 Chrome/Edge 的 Linux VPS 上,
+  // channel 两条都会 ENOENT; 依次退回系统 chromium 与 playwright 自带 chromium(--no-sandbox)。
   let browser;
   try {
     browser = await chromium.launch({ channel: "chrome", headless: true, args });
   } catch {
-    browser = await chromium.launch({ channel: "msedge", headless: true, args });
+    try {
+      browser = await chromium.launch({ channel: "msedge", headless: true, args });
+    } catch {
+      const vpsArgs = [...args, "--no-sandbox"];
+      try {
+        browser = await chromium.launch({ executablePath: process.env.CX_CHROME_PATH || "/snap/bin/chromium", headless: true, args: vpsArgs });
+      } catch {
+        browser = await chromium.launch({ headless: true, args: vpsArgs });
+      }
+    }
   }
   const context = await browser.newContext({
     userAgent: ua || undefined,

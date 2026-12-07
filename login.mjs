@@ -49,6 +49,20 @@ async function _launch(headless) {
       break;
     } catch (e) { /* 下一个 channel */ }
   }
+  if (!browser) {
+    // 本机适配(维护者本地补丁, 非上游代码): VPS 上无 chrome/msedge channel, 退回 chromium。
+    const vpsArgs = [...args, "--no-sandbox"];
+    for (const opts of [
+      { executablePath: process.env.CX_CHROME_PATH || "/snap/bin/chromium", headless, args: vpsArgs },
+      { headless, args: vpsArgs },
+    ]) {
+      try {
+        browser = await chromium.launch(opts);
+        channel = opts.executablePath ? "chromium" : "playwright-chromium";
+        break;
+      } catch (e) { /* 下一个候选 */ }
+    }
+  }
   if (!browser) throw new Error("本机未找到 Chrome/Edge; 安装其一, 或 npm i playwright && npx playwright install chromium");
   const context = await browser.newContext({ viewport: null });
   await context.addInitScript(() => {
