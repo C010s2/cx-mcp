@@ -29,7 +29,7 @@ const server = new McpServer(
     "xxt 作业/章节工具。作业流程: cx_list_courses 选课 → cx_list_homework 看作业 → " +
     "cx_get_homework 拿题目(cx_submit 所需的全部字段都会返回) → 由你(调用方AI)写答案 → " +
     "cx_submit_homework 提交。answer 值格式: 单选单个大写字母; 多选字母升序连写; " +
-    "判断 Right/Wrong; 填空见 get 返回的说明; 简答/富文本=HTML。提交会用 pyFlag=3 真实交卷, " +
+    "判断 Right/Wrong(章节测验用 true/false); 填空见 get 返回的说明; 简答/富文本=HTML。提交会用 pyFlag=3 真实交卷, " +
     "拿不准时先 dryRun:true 看将发送的请求体。" +
     "章节任务流程: cx_list_chapters → cx_list_chapter_tasks 看任务点 → cx_run_chapter 后台串行执行" +
     "(文档打开即完成; 视频用无头浏览器 1x 真实播放, 绝不快进/并行; 图书按每页停留时间翻到末页) → cx_chapter_status 轮询进度。" +

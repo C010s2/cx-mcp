@@ -106,17 +106,20 @@ export function parseMArg(html) {
   let m;
   while ((m = re.exec(html))) positions.push(m.index + m[0].length - 1);
   if (!positions.length) return null;
-  let lastObj = null;
+  let lastObj = null, emptyObj = null;
   for (const start of positions) {
     const raw = extractBalanced(html, start);
     if (!raw) continue;
     try {
       const obj = JSON.parse(raw);
       lastObj = obj;
-      if (obj && Array.isArray(obj.attachments)) return obj;
+      if (obj && Array.isArray(obj.attachments)) {
+        if (obj.attachments.length) return obj;
+        emptyObj = obj;
+      }
     } catch {}
   }
-  return lastObj;
+  return emptyObj || lastObj;
 }
 
 function taskType(a) {
@@ -137,7 +140,7 @@ export async function fetchCards({ courseId, classId, cpi, knowledgeid }) {
   if (!mArg) {
     // 空章节: 服务端直接回「暂无内容/暂无任务点」的壳页(无 iframe / 无 mArg), 不是解析失败。
     // 返回 empty 标记, 让上层得到 tasks:[] 而不是误导性的 mArg 解析错误。
-    if (/暂无内容|暂无任务点|暂无章节内容|该章节无内容|本章节暂无/.test(r.text)) {
+    if (/暂无内容|暂无任务点|暂无章节内容|该章节无内容|本章节暂无|没有任务点/.test(r.text)) {
       return { html: r.text, mArg: null, empty: true };
     }
     throw new Error(`knowledge/cards 未解析到 mArg (status=${r.status}, len=${r.text.length})`);

@@ -127,7 +127,7 @@ export async function openVideoTask(page, jobid, task = {}) {
     for (const f of frames) {
       let data = {};
       try { data = JSON.parse(f.getAttribute("data") || "{}"); } catch {}
-      if (String(data.jobid || data._jobid || "") !== jid) continue;
+      if (String(data.jobid || data._jobid || f.getAttribute("jobid") || "") !== jid) continue;
       const wrap = f.closest(".ans-job-icon") || f.parentElement;
       f.scrollIntoView({ block: "center" });
       return { found: true, src: f.src, cls: f.className, wrapCls: wrap ? wrap.className : "" };
@@ -142,7 +142,7 @@ export async function openVideoTask(page, jobid, task = {}) {
     for (const f of frames) {
       let data = {};
       try { data = JSON.parse(f.getAttribute("data") || "{}"); } catch {}
-      if (String(data.jobid || data._jobid || "") === jid) return f;
+      if (String(data.jobid || data._jobid || f.getAttribute("jobid") || "") === jid) return f;
     }
     return null;
   }, String(jobid));
@@ -250,22 +250,9 @@ async function detectCheckpoint(page, vframe) {
       return { iframes, overlays };
     });
   } catch {}
-  let inParent = null;
-  try {
-    inParent = await page.evaluate(() => {
-      const arr = [];
-      for (const f of document.querySelectorAll("iframe")) {
-        if (!/work|question|quiz|exam/i.test(f.src || "")) continue;
-        const r = f.getBoundingClientRect();
-        if (r.width > 80 && r.height > 60) arr.push({ src: f.src, id: f.id, cls: String(f.className), visible: true });
-      }
-      return arr;
-    });
-  } catch {}
   if (inPlayer && inPlayer.kind === "videoquiz") return inPlayer;
-  const hit = (inPlayer && (inPlayer.iframes.length || inPlayer.overlays.length)) || (inParent && inParent.length);
-  if (!hit) return null;
-  return { kind: "popup", player: inPlayer, parent: inParent };
+  if (inPlayer && (inPlayer.iframes.length || inPlayer.overlays.length)) return { kind: "popup", player: inPlayer };
+  return null;
 }
 
 // 作答视频弹题: value 可为选项字母("A")/序号/选项文本/"对"/"错"
@@ -435,7 +422,8 @@ async function findBookReaderFrame(page, innerFrame) {
   };
   if (innerFrame) {
     for (let i = 0; i < 40; i++) {
-      const f = page.frames().find(x => isDescendant(x, innerFrame) && /(readsvr|resapi)\./.test(x.url()));
+      const candidates = page.frames().filter(x => isDescendant(x, innerFrame) && /(readsvr|resapi)\./.test(x.url()));
+      const f = candidates.find(x => /readsvr-fanya\.sslibrary\.com/.test(x.url())) || candidates[0];
       if (f) return f;
       await sleep(500);
     }
@@ -449,15 +437,22 @@ async function findBookReaderFrame(page, innerFrame) {
   return null;
 }
 
-async function bookCurrPage(innerFrame) {
+async function bookCurrPage(innerFrame, readerFrame) {
   if (!innerFrame) return 0;
-  return await innerFrame.evaluate(() => {
+  const p = await innerFrame.evaluate(() => {
     const c = window.currpage;
     if (c !== undefined && c !== null && c !== "") return parseInt(c, 10) || 0;
     const f = document.querySelector("#dopagechange");
     const m = f && f.src && f.src.match(/[?&]p=(\d+)/);
     return m ? parseInt(m[1], 10) : 0;
   }).catch(() => 0);
+  if (p) return p;
+  // 兜底: reader URL 的 cpage(部分 readstyle=4 页面初始不写 currpage)
+  if (readerFrame) {
+    const m = readerFrame.url().match(/[?&]cpage=(\d+)/);
+    if (m) return parseInt(m[1], 10) || 0;
+  }
+  return 0;
 }
 
 async function flipBookNext(readerFrame) {
@@ -506,7 +501,7 @@ export async function readBookTask({ courseId, classId, cpi, knowledgeid, task, 
   let p = 0;
   for (let i = 0; i < 25; i++) {
     if (shouldStop()) return { status: "stopped", page: p, end };
-    p = await bookCurrPage(innerFrame);
+    p = await bookCurrPage(innerFrame, readerFrame);
     if (p) break;
     await sleep(800);
   }
@@ -534,7 +529,7 @@ export async function readBookTask({ courseId, classId, cpi, knowledgeid, task, 
     let np = p;
     for (let k = 0; k < 10; k++) {
       await sleep(400);
-      np = await bookCurrPage(innerFrame);
+      np = await bookCurrPage(innerFrame, readerFrame);
       if (np > p) break;
     }
     if (np > p) {

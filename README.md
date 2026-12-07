@@ -131,7 +131,7 @@ agent 自己拿到含 `_uid / UID / vc3 / uf / _d` 的整段 Cookie 请求头字
 | `cx_list_materials` | 列出课程资料（文件夹/文件，支持指定 folderName/folderId） |
 | `cx_download_materials` | 把资料**递归下载到本地**（默认全部非空文件夹，或指定 folderName/folderId，或 `onlyRootFiles` 只下根层散文件）。支持 doc/docx/pdf/ppt/pptx/xls/xlsx/rar/zip 等按服务端类型自动识别；video 类为外链课集，跳过并在 `skippedLinks` 返回链接；老文件自动走文档转换通道兜底 |
 | `cx_list_chapters` | 列出课程全部小节（knowledgeid / 编号 / 标题） |
-| `cx_list_chapter_tasks` | 列出小节任务点（视频/文档/测验、jobid、完成状态、时长） |
+| `cx_list_chapter_tasks` | 列出小节任务点（视频/文档/测验/图书、jobid、完成状态、时长/页码） |
 | `cx_run_chapter` | 后台按顺序串行完成本章任务：文档打开即完成；视频无头浏览器 1x 真实播放；图书按每页停留时间翻到末页；测验停下返回题目 |
 | `cx_chapter_status` | 轮询当前 job（状态/当前任务/视频进度/已完成/待答测验/日志） |
 | `cx_chapter_stop` | 停止当前 job |
