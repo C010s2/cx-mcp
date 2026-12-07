@@ -106,12 +106,21 @@ function taskType(a) {
 }
 
 export async function fetchCards({ courseId, classId, cpi, knowledgeid }) {
+  // 限速: 连续枚举章节/任务点时避免触发反爬
+  await cardsPace();
   const r = await httpText(CARDS(courseId, classId, cpi, knowledgeid), {
     referer: `${HOSTS.mooc1}/mycourse/studentstudy?courseId=${courseId}&clazzid=${classId}&cpi=${cpi}&chapterId=${knowledgeid}`,
   });
   const mArg = parseMArg(r.text);
   if (!mArg) throw new Error(`knowledge/cards 未解析到 mArg (status=${r.status}, len=${r.text.length})`);
   return { html: r.text, mArg };
+}
+
+let _lastCardsAt = 0;
+async function cardsPace() {
+  const wait = (1800 + Math.random() * 2200) - (Date.now() - _lastCardsAt);
+  if (wait > 0) await cxSleep(wait);
+  _lastCardsAt = Date.now();
 }
 
 export async function listChapterTasks({ courseId, classId, cpi, knowledgeid }) {

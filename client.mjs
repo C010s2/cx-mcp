@@ -95,6 +95,15 @@ async function req(url, { method = "GET", body = null, referer = null, mode = "x
     headers["Origin"] = new URL(url).origin;  // 浏览器 XHR POST 必带, 缺失是 A2 类差异
   }
   const res = await fetch(url, { method, headers, body, redirect: "manual" });
+  // 反爬验证: 202 或跳 antispiderShowVerify.ac — 必须停手, 不能继续高频请求
+  const loc = res.headers.get("location") || "";
+  if (res.status === 202 || /antispider|ShowVerify/i.test(loc)) {
+    const e = new Error("ANTISPIDER_VERIFY: 触发站点反爬验证(antispiderShowVerify.ac)。请暂停自动请求，在浏览器打开验证页完成人机验证，或等待几分钟后再试；不要高频重试。");
+    e.code = "ANTISPIDER_VERIFY";
+    e.verifyUrl = loc || "https://mooc1.chaoxing.com/antispiderShowVerify.ac";
+    e.sourceUrl = url;
+    throw e;
+  }
   return res;
 }
 
@@ -111,6 +120,9 @@ export async function checkLogin() {
     const j = JSON.parse(r.text);
     return { loggedIn: j.result === 1, httpStatus: r.status, courseChannelCount: (j.channelList || []).length, hint: j.msg };
   } catch (e) {
+    if (e.code === "ANTISPIDER_VERIFY") {
+      return { loggedIn: false, antispider: true, httpStatus: 202, message: e.message, verifyUrl: e.verifyUrl };
+    }
     return { loggedIn: false, error: String(e).slice(0, 200) };
   }
 }
@@ -136,6 +148,18 @@ export function notLoggedInPayload(chk = {}) {
 export async function ensureLogin() {
   const chk = await checkLogin();
   if (chk.loggedIn) return null;
+  if (chk.antispider) {
+    return {
+      error: "ANTISPIDER_VERIFY",
+      message: chk.message || "触发站点反爬验证，本次操作未执行。",
+      what_to_do: [
+        "暂停所有自动请求，不要高频重试",
+        "在浏览器打开 verifyUrl 完成人机验证(或等待几分钟)",
+        "验证后调用 cx_check_login 确认 loggedIn:true 再继续",
+      ],
+      verifyUrl: chk.verifyUrl || "https://mooc1.chaoxing.com/antispiderShowVerify.ac",
+    };
+  }
   return notLoggedInPayload(chk);
 }
 

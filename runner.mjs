@@ -191,7 +191,10 @@ async function runJob() {
         return;
       }
     } else {
-      log(`跳过非任务点/未知类型: ${task.type} ${task.name}`);
+      job.status = "error";
+      job.error = `遇到未支持的任务点类型: ${task.type}/${task.module || "-"} (${task.name}) — 已停止, 未跳过`;
+      log(job.error);
+      return;
     }
   }
   job.status = "done";
