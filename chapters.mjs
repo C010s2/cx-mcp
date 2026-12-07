@@ -112,7 +112,13 @@ export async function fetchCards({ courseId, classId, cpi, knowledgeid }) {
     referer: `${HOSTS.mooc1}/mycourse/studentstudy?courseId=${courseId}&clazzid=${classId}&cpi=${cpi}&chapterId=${knowledgeid}`,
   });
   const mArg = parseMArg(r.text);
-  if (!mArg) throw new Error(`knowledge/cards 未解析到 mArg (status=${r.status}, len=${r.text.length})`);
+  if (!mArg) {
+    // 空章节: 服务端直接回「暂无内容」的壳页(无 iframe / 无 mArg), 不是解析失败
+    if (/暂无内容|暂无任务点/.test(r.text)) {
+      throw new Error(`本章暂无内容(服务端返回「暂无内容」, 该小节没有任何任务点) — knowledgeid=${knowledgeid}`);
+    }
+    throw new Error(`knowledge/cards 未解析到 mArg (status=${r.status}, len=${r.text.length})`);
+  }
   return { html: r.text, mArg };
 }
 
