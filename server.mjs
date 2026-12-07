@@ -18,16 +18,23 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import * as cx from "./client.mjs";
+import * as ch from "./chapters.mjs";
+import * as runner from "./runner.mjs";
+import { closeBrowser } from "./browser.mjs";
 import { loginStart, loginStatus, loginCancel } from "./login.mjs";
 
 const server = new McpServer(
-  { name: "cx-mcp", version: "0.3.0" },
+  { name: "cx-mcp", version: "0.4.0" },
   { instructions:
-    "xxt 作业工具。典型流程: cx_list_courses 选课 → cx_list_homework 看作业 → " +
+    "xxt 作业/章节工具。作业流程: cx_list_courses 选课 → cx_list_homework 看作业 → " +
     "cx_get_homework 拿题目(cx_submit 所需的全部字段都会返回) → 由你(调用方AI)写答案 → " +
     "cx_submit_homework 提交。answer 值格式: 单选单个大写字母; 多选字母升序连写; " +
     "判断 Right/Wrong; 填空见 get 返回的说明; 简答/富文本=HTML。提交会用 pyFlag=3 真实交卷, " +
     "拿不准时先 dryRun:true 看将发送的请求体。" +
+    "章节任务流程: cx_list_chapters → cx_list_chapter_tasks 看任务点 → cx_run_chapter 后台串行执行" +
+    "(文档打开即完成; 视频用无头浏览器 1x 真实播放, 绝不快进/并行) → cx_chapter_status 轮询进度。" +
+    "遇到测验任务会停下并返回题目: 你写完答案后调 cx_submit_chapter_quiz, 交卷成功后会自动继续剩余任务。" +
+    "视频中途若弹出驻点题会暂停并返回题面, 用 cx_chapter_checkpoint_answer 作答后自动续播。" +
     "资料: cx_list_materials 看目录, cx_download_materials 递归下载到本地。登录: 未登录时业务工具返回 {error:'NOT_LOGGED_IN',...}。恢复方式二选一: " +
     "① cx_login_start 启动本机浏览器登录(无账密则用户在窗口里扫码/登录), cx_login_status 轮询, " +
     "成功后 cookie+UA 自动保存; ② 你自行获取 Cookie 后 cx_set_cookies 交付(建议带 userAgent)。" },
@@ -145,6 +152,110 @@ server.registerTool("cx_download_materials", {
     maxFiles: z.number().default(500).describe("单次下载文件数上限(防误操作)"),
   },
 }, async (a) => text(await cx.downloadMaterials(a)));
+
+server.registerTool("cx_list_chapters", {
+  title: "列出课程章节",
+  description: "返回课程全部小节(knowledgeid/编号/标题)。后续 cx_list_chapter_tasks / cx_run_chapter 用它。",
+  inputSchema: { courseId: z.string(), classId: z.string(), cpi: z.string() },
+}, async (a) => text(await ch.listChapters(a)));
+
+server.registerTool("cx_list_chapter_tasks", {
+  title: "列出章节任务点",
+  description: "列出某小节全部任务点: 类型(video/document/work)、名称、jobid、是否已完成、视频时长、测验 workid。只读。",
+  inputSchema: {
+    courseId: z.string(), classId: z.string(), cpi: z.string(),
+    knowledgeid: z.string().describe("小节 id(cx_list_chapters 返回)"),
+  },
+}, async (a) => text(await ch.listChapterTasks(a)));
+
+server.registerTool("cx_run_chapter", {
+  title: "串行执行章节任务",
+  description: "按任务点顺序串行执行(不会跳过未完成任务): 文档打开即完成; 视频用本机无头 Chrome/Edge 1x 真实播放(不并行、不快进、不拖拽); 遇到测验任务会停下返回题目。本调用立即返回 job 快照, 用 cx_chapter_status 轮询。注意: 会真实产生学习记录与完成状态。",
+  inputSchema: {
+    courseId: z.string(), classId: z.string(), cpi: z.string(),
+    knowledgeid: z.string(),
+    types: z.array(z.enum(["video", "document", "work"])).optional().describe("只做指定类型(默认全部)"),
+  },
+}, async (a) => text(await runner.startChapterJob(a)));
+
+server.registerTool("cx_chapter_status", {
+  title: "章节任务进度",
+  description: "查询当前 job: 状态(running/waiting_quiz/waiting_checkpoint/done/error/stopped)、当前任务、视频进度(t/d)、已完成列表、待答测验题目、日志。",
+  inputSchema: {},
+}, async () => text(runner.chapterJobStatus()));
+
+server.registerTool("cx_chapter_stop", {
+  title: "停止章节任务",
+  description: "停止当前 job(不会关闭浏览器)。",
+  inputSchema: {},
+}, async () => text(runner.stopChapterJob()));
+
+server.registerTool("cx_get_chapter_quiz", {
+  title: "读取章节测验题目",
+  description: "读取章节测验(workid 任务)的题目与令牌(只读)。jobid 可省略: 该章节只有一个测验时自动选。",
+  inputSchema: {
+    courseId: z.string(), classId: z.string(), cpi: z.string(), knowledgeid: z.string(),
+    jobid: z.string().optional().describe("任务点 jobid(work-<md5>); 省略则取该章唯一测验"),
+  },
+}, async (a) => {
+  const picked = await pickWorkTask(a);
+  if (picked.error) return text(picked);
+  return text(await ch.getChapterQuiz({ ...a, task: picked.task }));
+});
+
+server.registerTool("cx_submit_chapter_quiz", {
+  title: "提交章节测验",
+  description: "提交章节测验答案(真实交卷)。answers 为 qid→值(格式同作业)。提交前会按每题题干长度做不固定停顿(pacing)。成功后自动继续 cx_run_chapter 的剩余任务。拿不准先 dryRun:true。",
+  inputSchema: {
+    courseId: z.string(), classId: z.string(), cpi: z.string(), knowledgeid: z.string(),
+    jobid: z.string().optional().describe("任务点 jobid; 省略则取该章唯一测验"),
+    answers: z.record(z.string(), z.string()).describe("qid → answer 值"),
+    dryRun: z.boolean().default(false),
+    pacing: z.boolean().default(true).describe("按题面长度模拟作答停顿"),
+    pyFlag: z.string().optional().describe("提交标志, 默认空串(章节测验实测为空; 作业才是3)"),
+  },
+}, async (a) => {
+  const picked = await pickWorkTask(a);
+  if (picked.error) return text(picked);
+  const r = await ch.submitChapterQuiz({ ...a, task: picked.task, answers: a.answers, dryRun: a.dryRun, pacing: a.pacing, pyFlag: a.pyFlag ?? "" });
+  const resume = !a.dryRun && r && r.taskPassed ? await runner.notifyQuizSubmitted(picked.task.jobid) : undefined;
+  return text({ ...r, jobResume: resume });
+});
+
+server.registerTool("cx_chapter_checkpoint_answer", {
+  title: "回答视频弹题",
+  description: "视频播放中弹出驻点题时(状态 waiting_checkpoint), 用本工具作答。answer 可为选项字母('A')、序号、选项文本或判断题('对'/'错')。作答成功后视频自动续播。",
+  inputSchema: {
+    answer: z.string().describe("选项字母/序号/文本/对错"),
+  },
+}, async ({ answer }) => text(await runner.answerCheckpoint(answer)));
+
+server.registerTool("cx_chapter_resume", {
+  title: "继续章节任务",
+  description: "驻点题处理完/手动暂停后, 继续当前 job 的播放与剩余任务。",
+  inputSchema: {},
+}, async () => text(await runner.resumeChapterJob()));
+
+server.registerTool("cx_close_browser", {
+  title: "关闭无头浏览器",
+  description: "关闭章节任务使用的无头浏览器, 释放资源。",
+  inputSchema: {},
+}, async () => { await closeBrowser(); return text({ closed: true }); });
+
+async function pickWorkTask(a) {
+  const listed = await ch.listChapterTasks(a);
+  if (listed && listed.error) return { error: listed.error };
+  const works = (listed.tasks || []).filter(t => t.type === "work");
+  if (!works.length) return { error: "该章节没有测验任务", tasks: (listed.tasks || []).map(t => ({ type: t.type, name: t.name })) };
+  let task;
+  if (a.jobid) {
+    task = works.find(t => t.jobid === a.jobid || t.workid === a.jobid || t.jobid === `work-${a.jobid}`);
+  } else if (works.length === 1) {
+    task = works[0];
+  }
+  if (!task) return { error: "未匹配到测验任务", available: works.map(t => ({ jobid: t.jobid, workid: t.workid, name: t.name, isPassed: t.isPassed })) };
+  return { task };
+}
 
 server.registerTool("cx_submit_homework", {
   title: "提交作业",

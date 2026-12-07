@@ -62,6 +62,21 @@ cx_list_materials（看根层文件夹/文件）
 → cx_download_materials（destDir 必填；默认递归全部非空文件夹，也可 folderName 指定一个）
 ```
 
+**章节任务点**：告诉 agent「把 XX 课第 X 章的任务做了」即可：
+
+```text
+cx_list_chapters（拿 knowledgeid）
+→ cx_list_chapter_tasks（看任务点/完成状态）
+→ cx_run_chapter（后台串行执行；文档打开即完成，视频无头浏览器 1x 真实播放）
+→ cx_chapter_status（轮询进度）
+   ├─ 遇到测验：返回题目 → 你写答案 → cx_submit_chapter_quiz → 自动继续剩余任务
+   └─ 视频弹题：状态 waiting_checkpoint → cx_chapter_checkpoint_answer → 自动续播
+```
+
+- 视频严格 1x、不跳转、不并行；任务之间有人味停顿。
+- 题目若被 `font-cxsecret` 字体混淆，会按字形轮廓哈希自动还原成正常文本。
+- 同一时间只允许一个章节 job。
+
 ## 🔑 登录
 
 未登录时，任何业务工具返回 `{ "error": "NOT_LOGGED_IN", "need": { … } }`。两种恢复方式：
@@ -90,6 +105,8 @@ agent 自己拿到含 `_uid / UID / vc3 / uf / _d` 的整段 Cookie 请求头字
 | 填空 | JSON 数组串（每空一项） | `'["答案1","答案2"]'` |
 | 简答/富文本 | HTML 字符串 | `"<p>…</p>"` |
 
+> 章节测验的**判断题**用 `"true"` / `"false"`（也接受 `Right/Wrong/对/错` 自动归一）；单选/多选与作业一致。
+
 **带文件/图片的作业**：
 
 - 题目给的附件/图片：`cx_get_homework` 返回的题目里带 `attachments`（objectid/文件名/类型/大小）和 `stemImages`（图片 URL）；附件用 `cx_get_attachment_download` 拿带签名的下载直链；
@@ -112,10 +129,22 @@ agent 自己拿到含 `_uid / UID / vc3 / uf / _d` 的整段 Cookie 请求头字
 | `cx_submit_homework` | 提交作业（`pyFlag=3` 真实交卷；`dryRun: true` 只生成请求体） |
 | `cx_list_materials` | 列出课程资料（文件夹/文件，支持指定 folderName/folderId） |
 | `cx_download_materials` | 把资料**递归下载到本地**（默认全部非空文件夹，或指定 folderName/folderId，或 `onlyRootFiles` 只下根层散文件）。支持 doc/docx/pdf/ppt/pptx/xls/xlsx/rar/zip 等按服务端类型自动识别；video 类为外链课集，跳过并在 `skippedLinks` 返回链接；老文件自动走文档转换通道兜底 |
+| `cx_list_chapters` | 列出课程全部小节（knowledgeid / 编号 / 标题） |
+| `cx_list_chapter_tasks` | 列出小节任务点（视频/文档/测验、jobid、完成状态、时长） |
+| `cx_run_chapter` | 后台按顺序串行完成本章任务：文档打开即完成；视频无头浏览器 1x 真实播放；测验停下返回题目 |
+| `cx_chapter_status` | 轮询当前 job（状态/当前任务/视频进度/已完成/待答测验/日志） |
+| `cx_chapter_stop` | 停止当前 job |
+| `cx_get_chapter_quiz` | 读取章节测验题目与令牌（自动还原字体混淆） |
+| `cx_submit_chapter_quiz` | 提交章节测验（真实交卷；按题面长度做不固定停顿；成功后自动继续剩余任务） |
+| `cx_chapter_resume` | 驻点题处理后续播/继续剩余任务 |
+| `cx_chapter_checkpoint_answer` | 回答视频弹题（状态 waiting_checkpoint 时用；答完自动续播） |
+| `cx_close_browser` | 关闭章节任务使用的无头浏览器 |
 
 ## 📄 License
 
 [MIT](./LICENSE)
+
+字体反混淆数据 `font_map_table.json` 的来源与许可见 [NOTICE](./NOTICE)。
 
 ## ⚠️ 免责声明
 

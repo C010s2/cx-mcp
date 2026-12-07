@@ -14,6 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { makeFontDecoder } from "./fontdecode.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const COOKIES_FILE = process.env.CX_COOKIES_FILE || path.join(__dirname, "cookies.json");
@@ -248,7 +249,7 @@ function stripTags(html) {
     .replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-function parseQuestions(html) {
+export function parseQuestions(html) {
   const questions = [];
   // 按 questionLi 切块
   const blocks = html.split(/<div[^>]*class="[^"]*questionLi[^"]*"/).slice(1);
@@ -338,6 +339,14 @@ export async function getHomework({ courseId, classId, cpi, workId, answerId, en
   // 附件/图片上传配置(t 与 enc2 同页 SSR, 必须配对使用)
   const uploadQ = (pageHtml.match(/imageUrl\s*=\s*ServerHost\.uploadDomain\s*\+\s*"([^"]+)"/) || [])[1] || "";
   const questions = parseQuestions(pageHtml);
+  // 题面可能用 font-cxsecret 字体混淆: 有内嵌字体时按字形哈希还原
+  const font = makeFontDecoder(pageHtml);
+  if (font.glyphs) {
+    for (const q of questions) {
+      q.stem = font.decode(q.stem || "");
+      if (q.options) q.options = q.options.map(o => (typeof o === "string" ? font.decode(o) : o));
+    }
+  }
   const answerFormat = {
     单选: "单个大写字母, 如 'A'",
     多选: "字母升序连写, 如 'ABD'",
@@ -765,3 +774,6 @@ export async function downloadMaterials({ courseId, classId, cpi, destDir, folde
   }
   return { destDir, total: all.length, downloaded, failed, skippedLinks, emptyFolders };
 }
+
+// ---------- 供章节/浏览器模块复用的底层请求 ----------
+export { req as httpReq, text as httpText, humanPause, sleep as cxSleep, HOSTS, TYPE_NAMES };

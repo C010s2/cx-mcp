@@ -1,0 +1,13 @@
+font_map_table.json
+-------------------
+This data file maps glyph-outline hashes to Unicode characters.  The glyph
+outlines it was generated from belong to Source Han Sans CN (思源黑体),
+Copyright 2014-2025 Adobe (http://www.adobe.com/), with Reserved Font Name
+'Source'.  Source is a trademark of Adobe in the United States and/or other
+countries.
+
+Source Han Sans is licensed under the SIL Open Font License, Version 1.1.
+A copy of that license is provided in LICENSE-OFL-source-han-sans.txt.
+
+Only derived hash/character data is included here; no font software is
+redistributed.  The cx-mcp source code itself remains under the MIT license.
