@@ -157,9 +157,10 @@ export async function openVideoTask(page, jobid, task = {}) {
   });
 
   // 等播放器 iframe 出现 —— 必须绑定"被点击的那个 iframe 元素"自己的 frame。
-  // 一个 cards 页会同时加载本章所有 video 播放器 iframe, 且它们的 URL 完全相同
+  // 一个 cards 页会同时加载本章所有播放器 iframe, 且它们的 URL 完全相同
   // (/ananas/modules/video/index.html?v=...), 因此 frames().find() 会一律命中第一个播放器:
   // 本章第 2 个及以后的视频会读到上一条视频的进度(实测 1242s 的视频被按 2270.4s 判 not_passed)。
+  // 音频与视频同族, 模块路径兼容 video/audio。
   const wantD = Number(task.attDuration) || 0;
   const durMatches = (d) => {
     const n = Number(d);
@@ -173,7 +174,7 @@ export async function openVideoTask(page, jobid, task = {}) {
     await sleep(700);
     let cand = null;
     try { cand = await el.contentFrame(); } catch {}
-    if (cand && /\/ananas\/modules\/video\/index\.html/.test(cand.url())) {
+    if (cand && /\/ananas\/modules\/(video|audio)\/index\.html/.test(cand.url())) {
       if (!ownFrame) ownFrame = cand;
       const st = await cand.evaluate(videoStateExpr()).catch(() => null);
       if (st && durMatches(st.d)) { vframe = cand; break; }
@@ -181,21 +182,21 @@ export async function openVideoTask(page, jobid, task = {}) {
     if (!vframe) {
       // 兜底: 元素 frame 失效时, 按上报时长在已出现的播放器 frame 中匹配
       for (const f of page.frames()) {
-        if (!/\/ananas\/modules\/video\/index\.html/.test(f.url())) continue;
+        if (!/\/ananas\/modules\/(video|audio)\/index\.html/.test(f.url())) continue;
         const st = await f.evaluate(videoStateExpr()).catch(() => null);
         if (st && durMatches(st.d)) { vframe = f; break; }
       }
     }
   }
   if (!vframe) vframe = ownFrame;
-  if (!vframe) throw new Error("点击后未出现视频播放器 iframe");
-  await vframe.waitForSelector("video", { timeout: 30000 });
+  if (!vframe) throw new Error("点击后未出现视频/音频播放器 iframe");
+  await vframe.waitForSelector("video, audio", { timeout: 30000 });
   return vframe;
 }
 
 function videoStateExpr() {
   return () => {
-    const v = document.querySelector("video");
+    const v = document.querySelector("video, audio");
     const p = window.player || window.videoPlayer || null;
     const num = (x) => (typeof x === "function" ? x.call(p) : x);
     let t = v ? v.currentTime : null, d = v ? v.duration : null;
@@ -222,26 +223,29 @@ async function detectCheckpoint(page, vframe) {
         const s = getComputedStyle(el);
         return r.width > 80 && r.height > 40 && s.display !== "none" && s.visibility !== "hidden" && Number(s.opacity) > 0.1;
       };
-      // 1) 视频弹题: .ans-videoquiz (隐藏空壳常见, 必须判宽高)
+      // 1) 视频弹题: .ans-videoquiz (隐藏空壳常见, 必须判宽高且落在视口内)
       const quiz = document.querySelector(".ans-videoquiz");
       if (quiz && vis(quiz)) {
-        const titleEl = quiz.querySelector(".ans-videoquiz-title, .title");
-        const opts = [...quiz.querySelectorAll(".ans-videoquiz-opt label, .ans-videoquiz-opt input")].map((el, i) => ({
-          index: i,
-          text: (el.innerText || el.value || "").trim(),
-          tag: el.tagName,
-        }));
-        return {
-          kind: "videoquiz",
-          title: titleEl ? (titleEl.innerText || "").trim().slice(0, 500) : "",
-          options: opts,
-          submit: !!document.querySelector("#videoquiz-submit"),
-          rawText: (quiz.innerText || "").slice(0, 800),
-        };
+        const qr = quiz.getBoundingClientRect();
+        if (qr.bottom > 0 && qr.right > 0 && qr.top < window.innerHeight && qr.left < window.innerWidth) {
+          const titleEl = quiz.querySelector(".ans-videoquiz-title, .title");
+          const opts = [...quiz.querySelectorAll(".ans-videoquiz-opt label, .ans-videoquiz-opt input")].map((el, i) => ({
+            index: i,
+            text: (el.innerText || el.value || "").trim(),
+            tag: el.tagName,
+          }));
+          return {
+            kind: "videoquiz",
+            title: titleEl ? (titleEl.innerText || "").trim().slice(0, 500) : "",
+            options: opts,
+            submit: !!document.querySelector("#videoquiz-submit"),
+            rawText: (quiz.innerText || "").slice(0, 800),
+          };
+        }
       }
       // 2) 其它可见弹层/iframe
       const iframes = [...document.querySelectorAll("iframe")].filter(vis).map(f => ({ src: f.src, id: f.id, cls: String(f.className) }));
-      const overlays = [...document.querySelectorAll("div")].filter(d => vis(d) && /(pop|quiz|question|topic)/i.test(String(d.className) + " " + d.id)).slice(0, 6)
+      const overlays = [...document.querySelectorAll("div")].filter(d => vis(d) && /(quiz|question)/i.test(String(d.className) + " " + d.id)).slice(0, 6)
         .map(d => ({ cls: String(d.className), id: d.id, text: (d.innerText || "").slice(0, 400) }));
       return { iframes, overlays };
     });
@@ -251,7 +255,7 @@ async function detectCheckpoint(page, vframe) {
     inParent = await page.evaluate(() => {
       const arr = [];
       for (const f of document.querySelectorAll("iframe")) {
-        if (!/work|question|quiz|exam|topic/i.test(f.src || "")) continue;
+        if (!/work|question|quiz|exam/i.test(f.src || "")) continue;
         const r = f.getBoundingClientRect();
         if (r.width > 80 && r.height > 60) arr.push({ src: f.src, id: f.id, cls: String(f.className), visible: true });
       }
@@ -293,7 +297,7 @@ async function answerVideoQuiz(vframe, value) {
     if (idx < 0 || idx >= labels.length) return { ok: false, error: `未匹配到选项: ${v}`, texts };
     labels[idx].click();
     const input = labels[idx].querySelector("input") || quiz.querySelector(`.ans-videoquiz-opt input:nth-of-type(${idx + 1})`);
-    if (input) input.click();
+    if (input && !input.checked) input.click();
     const btn = document.querySelector("#videoquiz-submit");
     if (btn) btn.click();
     return { ok: true, clicked: texts[idx], index: idx };
@@ -310,7 +314,7 @@ async function answerVideoQuiz(vframe, value) {
       }).catch(() => false);
       if (!visible) break;
     }
-    await vframe.evaluate(() => { const v = document.querySelector("video"); if (v) { v.playbackRate = 1; return v.play(); } }).catch(() => {});
+    await vframe.evaluate(() => { const v = document.querySelector("video, audio"); if (v) { v.playbackRate = 1; return v.play(); } }).catch(() => {});
   }
   return r;
 }
@@ -326,17 +330,17 @@ export async function playVideoTask(opts) {
 
   // 点 video 起播(原生点击)
   try {
-    const video = await vframe.$("video");
+    const video = await vframe.$("video, audio");
     await video.scrollIntoViewIfNeeded().catch(() => {});
     await video.click({ position: { x: 120, y: 80 }, force: true });
   } catch {}
   await sleep(1200);
   let st = await vframe.evaluate(videoStateExpr());
   if (st.paused) {
-    try { await vframe.evaluate(() => { const v = document.querySelector("video"); if (v) { v.playbackRate = 1; return v.play(); } }); } catch {}
+    try { await vframe.evaluate(() => { const v = document.querySelector("video, audio"); if (v) { v.playbackRate = 1; return v.play(); } }); } catch {}
   }
   // 强制 1x(禁止快进/倍速)
-  await vframe.evaluate(() => { const v = document.querySelector("video"); if (v) v.playbackRate = 1; }).catch(() => {});
+  await vframe.evaluate(() => { const v = document.querySelector("video, audio"); if (v) v.playbackRate = 1; }).catch(() => {});
 
   const startedAt = Date.now();
   let lastReport = 0;
@@ -392,7 +396,7 @@ export async function playVideoTask(opts) {
     // 卡住检测(暂停/无进度) — 触发继续播放, 不拖动
     if (t <= lastT + 0.2) {
       if (Date.now() - stuckSince > 45000) {
-        await vframe.evaluate(() => { const v = document.querySelector("video"); if (v) { v.playbackRate = 1; return v.play(); } }).catch(() => {});
+        await vframe.evaluate(() => { const v = document.querySelector("video, audio"); if (v) { v.playbackRate = 1; return v.play(); } }).catch(() => {});
         stuckSince = Date.now();
       }
     } else { lastT = t; stuckSince = Date.now(); }
@@ -422,8 +426,22 @@ async function findInnerbookFrame(page, jobid) {
   return null;
 }
 
-async function findBookReaderFrame(page) {
-  for (let i = 0; i < 40; i++) {
+async function findBookReaderFrame(page, innerFrame) {
+  // 优先按 frame 树: 任务书的 innerbook 内部子 frame(不依赖 readstyle/view 参数)
+  const isDescendant = (f, ancestor) => {
+    let p = f.parentFrame && f.parentFrame();
+    while (p) { if (p === ancestor) return true; p = p.parentFrame && p.parentFrame(); }
+    return false;
+  };
+  if (innerFrame) {
+    for (let i = 0; i < 40; i++) {
+      const f = page.frames().find(x => isDescendant(x, innerFrame) && /(readsvr|resapi)\./.test(x.url()));
+      if (f) return f;
+      await sleep(500);
+    }
+  }
+  // 兜底: 按 URL 特征找任务书阅读器
+  for (let i = 0; i < 20; i++) {
     const f = page.frames().find(x => /readsvr-fanya\.sslibrary\.com/.test(x.url()) && (/[?&]view=3(?:&|$)/.test(x.url()) || /[?&]gopage=false(?:&|$)/.test(x.url())));
     if (f) return f;
     await sleep(500);
@@ -467,6 +485,12 @@ export async function readBookTask({ courseId, classId, cpi, knowledgeid, task, 
   const end = Number(task.endPage) || 0;
   if (!end) throw new Error(`图书任务缺少 end 页 (jobid=${task.jobid})`);
 
+  // 先点一下任务点区域(部分课程图书模块懒加载), 再等 innerbook 出现
+  await page.evaluate((jid) => {
+    const f = [...document.querySelectorAll("iframe[jobid]")].find(x => x.getAttribute("jobid") === jid);
+    if (f) { f.scrollIntoView({ block: "center" }); f.click(); }
+  }, String(task.jobid)).catch(() => {});
+
   // 确保任务书的 innerbook iframe 已加载
   let innerFrame = null, readerFrame = null;
   for (let i = 0; i < 30; i++) {
@@ -475,17 +499,18 @@ export async function readBookTask({ courseId, classId, cpi, knowledgeid, task, 
     await sleep(700);
   }
   if (!innerFrame) throw new Error(`未找到 jobid=${task.jobid} 的 innerbook iframe`);
-  // 点击图书任务点区域, 确保模块开始加载(无“去阅读”按钮, 加载即渲染)
-  await page.evaluate((jid) => {
-    const f = [...document.querySelectorAll("iframe[jobid]")].find(x => x.getAttribute("jobid") === jid);
-    if (f) { f.scrollIntoView({ block: "center" }); f.click(); }
-  }, String(task.jobid)).catch(() => {});
 
-  readerFrame = await findBookReaderFrame(page);
-  if (!readerFrame) throw new Error("图书阅读器 iframe 未出现 (readsvr-fanya)");
+  readerFrame = await findBookReaderFrame(page, innerFrame);
+  if (!readerFrame) throw new Error("图书阅读器 iframe 未出现 (readsvr/resapi)");
 
-  let p = await bookCurrPage(innerFrame);
-  while (!p && !shouldStop()) { await sleep(800); p = await bookCurrPage(innerFrame); }
+  let p = 0;
+  for (let i = 0; i < 25; i++) {
+    if (shouldStop()) return { status: "stopped", page: p, end };
+    p = await bookCurrPage(innerFrame);
+    if (p) break;
+    await sleep(800);
+  }
+  if (!p) throw new Error("无法读取阅读器页码(currpage/#dopagechange)");
   onState({ phase: "reading", page: p, end });
   if (p >= end) {
     // 已在末页: 用平台自身的 book.jsp 桥触发一次 onchangepage(end)
@@ -501,7 +526,7 @@ export async function readBookTask({ courseId, classId, cpi, knowledgeid, task, 
       const wait = lastFlipAt + timing * 1000 + 1200 - Date.now();
       if (wait > 0) await sleep(wait);
     } else {
-      await sleep(1200);
+      await sleep(2500);
     }
     const ok = await flipBookNext(readerFrame);
     lastFlipAt = Date.now();
@@ -517,7 +542,7 @@ export async function readBookTask({ courseId, classId, cpi, knowledgeid, task, 
       onState({ phase: "reading", page: p, end });
     } else {
       onState({ phase: "reading_stall", page: p, end });
-      if (stalls >= 4) return { status: "error", error: `翻页未生效, 停在 p=${p}/${end}`, page: p, end };
+      if (stalls >= 6) return { status: "error", error: `翻页未生效, 停在 p=${p}/${end}`, page: p, end };
     }
   }
 
@@ -525,6 +550,15 @@ export async function readBookTask({ courseId, classId, cpi, knowledgeid, task, 
   for (let i = 0; i < 15; i++) {
     await sleep(4000);
     if (shouldStop()) return { status: "stopped", page: p, end };
+    const domPassed = await page.evaluate((jid) => {
+      const f = [...document.querySelectorAll("iframe[jobid]")].find(x => x.getAttribute("jobid") === jid);
+      if (!f) return false;
+      const wrap = f.closest(".ans-job-icon") || f.parentElement;
+      if (!wrap) return false;
+      const icon = wrap.querySelector(".ans-job-icon");
+      return wrap.className.includes("ans-job-finished") || (icon && icon.getAttribute("aria-label") === "任务点已完成");
+    }, String(task.jobid)).catch(() => false);
+    if (domPassed) return { status: "passed", page: p, end, timing, via: "dom" };
     const passed = await verify(courseId, classId, cpi, knowledgeid, task.jobid).catch(() => null);
     if (passed) return { status: "passed", page: p, end, timing };
   }
@@ -547,12 +581,12 @@ export async function probeVideoTask({ courseId, classId, cpi, knowledgeid, task
   const vframe = await openVideoTask(page, task.jobid, task);
   if (play) {
     try {
-      const video = await vframe.$("video");
+      const video = await vframe.$("video, audio");
       await video.scrollIntoViewIfNeeded().catch(() => {});
       await video.click({ position: { x: 120, y: 80 }, force: true });
     } catch {}
     await sleep(1500);
-    await vframe.evaluate(() => { const v = document.querySelector("video"); if (v) { v.playbackRate = 1; return v.play(); } }).catch(() => {});
+    await vframe.evaluate(() => { const v = document.querySelector("video, audio"); if (v) { v.playbackRate = 1; return v.play(); } }).catch(() => {});
   }
   await sleep(3000);
   const states = [];

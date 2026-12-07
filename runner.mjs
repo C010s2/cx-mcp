@@ -263,9 +263,14 @@ export async function resumeChapterJob() {
 export async function notifyQuizSubmitted(jobid) {
   if (!JOB || JOB.status !== "waiting_quiz") return { resumed: false };
   if (JOB.quiz && String(JOB.quiz.jobid) !== String(jobid)) return { resumed: false, note: "jobid 不匹配" };
-  const passed = await verifyTaskPassed({
-    courseId: JOB.courseId, classId: JOB.classId, cpi: JOB.cpi, knowledgeid: JOB.knowledgeid, jobid,
-  }).catch(() => null);
+  let passed = null;
+  for (let i = 0; i < 5; i++) {
+    passed = await verifyTaskPassed({
+      courseId: JOB.courseId, classId: JOB.classId, cpi: JOB.cpi, knowledgeid: JOB.knowledgeid, jobid,
+    }).catch(() => null);
+    if (passed) break;
+    await sleep(1500);
+  }
   if (!passed) return { resumed: false, passed, note: "服务端尚未标记该测验完成" };
   const task = JOB.tasks.find(t => String(t.jobid) === String(jobid));
   if (task) task.isPassed = true;

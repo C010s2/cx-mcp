@@ -24,7 +24,7 @@ import { closeBrowser } from "./browser.mjs";
 import { loginStart, loginStatus, loginCancel } from "./login.mjs";
 
 const server = new McpServer(
-  { name: "cx-mcp", version: "0.4.0" },
+  { name: "cx-mcp", version: "0.4.1" },
   { instructions:
     "xxt 作业/章节工具。作业流程: cx_list_courses 选课 → cx_list_homework 看作业 → " +
     "cx_get_homework 拿题目(cx_submit 所需的全部字段都会返回) → 由你(调用方AI)写答案 → " +
@@ -82,6 +82,14 @@ server.registerTool("cx_check_login", {
 }, async () => {
   const chk = await cx.checkLogin();
   if (chk.loggedIn) return text({ loggedIn: true, ...chk });
+  if (chk.antispider) {
+    return text({
+      error: "ANTISPIDER_VERIFY",
+      message: chk.message || "触发站点反爬验证，本次检查未通过。",
+      verifyUrl: chk.verifyUrl || "https://mooc1.chaoxing.com/antispiderShowVerify.ac",
+      what_to_do: ["暂停自动请求，不要高频重试", "在浏览器完成人机验证或等待几分钟", "验证后重新交付 Cookie 再检查"],
+    });
+  }
   return text(cx.notLoggedInPayload(chk));
 });
 
@@ -205,7 +213,7 @@ server.registerTool("cx_get_chapter_quiz", {
 
 server.registerTool("cx_submit_chapter_quiz", {
   title: "提交章节测验",
-  description: "提交章节测验答案(真实交卷)。answers 为 qid→值(格式同作业)。提交前会按每题题干长度做不固定停顿(pacing)。成功后自动继续 cx_run_chapter 的剩余任务。拿不准先 dryRun:true。",
+  description: "提交章节测验答案(真实交卷)。answers 为 qid→值: 单选='A'; 多选='ABD'升序; 判断='true'|'false'(也接受 Right/Wrong/对/错); 填空=JSON数组; 简答=HTML。提交前会按每题题干长度做不固定停顿(pacing)。成功后自动继续 cx_run_chapter 的剩余任务。拿不准先 dryRun:true。",
   inputSchema: {
     courseId: z.string(), classId: z.string(), cpi: z.string(), knowledgeid: z.string(),
     jobid: z.string().optional().describe("任务点 jobid; 省略则取该章唯一测验"),
@@ -218,7 +226,7 @@ server.registerTool("cx_submit_chapter_quiz", {
   const picked = await pickWorkTask(a);
   if (picked.error) return text(picked);
   const r = await ch.submitChapterQuiz({ ...a, task: picked.task, answers: a.answers, dryRun: a.dryRun, pacing: a.pacing, pyFlag: a.pyFlag ?? "" });
-  const resume = !a.dryRun && r && r.taskPassed ? await runner.notifyQuizSubmitted(picked.task.jobid) : undefined;
+  const resume = !a.dryRun && r && (r.taskPassed || r.success) ? await runner.notifyQuizSubmitted(picked.task.jobid) : undefined;
   return text({ ...r, jobResume: resume });
 });
 
@@ -238,9 +246,14 @@ server.registerTool("cx_chapter_resume", {
 
 server.registerTool("cx_close_browser", {
   title: "关闭无头浏览器",
-  description: "关闭章节任务使用的无头浏览器, 释放资源。",
+  description: "关闭章节任务使用的无头浏览器, 释放资源。有 job 在跑时需先 cx_chapter_stop。",
   inputSchema: {},
-}, async () => { await closeBrowser(); return text({ closed: true }); });
+}, async () => {
+  const st = runner.chapterJobStatus();
+  if (st.active) return text({ error: "JOB_RUNNING", message: "先 cx_chapter_stop 停止当前 job 再关闭浏览器", status: st.status });
+  await closeBrowser();
+  return text({ closed: true });
+});
 
 async function pickWorkTask(a) {
   const listed = await ch.listChapterTasks(a);

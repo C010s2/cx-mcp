@@ -44,10 +44,10 @@ export async function listChapters({ courseId, classId, cpi }) {
   return { courseId, classId, cpi, enc: oldenc, count: chapters.length, chapters };
 }
 
-function parseStudentCourse(html) {
+export function parseStudentCourse(html) {
   const out = [];
   const seen = new Set();
-  // 每个小节入口 a 标签: href 带 chapterId, 内部含 chapterNumber/articlename
+  // 格式一: 每个小节入口 a 标签: href 带 chapterId, 内部含 chapterNumber/articlename
   const re = /<a\b[^>]*href=["']([^"']*studentstudy\?chapterId=(\d+)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/g;
   let m;
   while ((m = re.exec(html))) {
@@ -61,9 +61,22 @@ function parseStudentCourse(html) {
       || (inner.match(/class="articlename"[^>]*title="([^"]*)"/) || [])[1]
       || inner
     );
-    // 任务点数量不在本节解析(由 listChapterTasks 精确给出)
     seen.add(kid);
     out.push({ knowledgeid: kid, number: num, title, label: [num, title].filter(Boolean).join(" "), href });
+  }
+  // 格式二: 新版章节树用 <div class="chapter_item" id="cur<kid>" onclick="toOld('courseId', 'kid', 'classId',0)" title="...">
+  if (!out.length) {
+    const re2 = /<div\b[^>]*class="[^"]*chapter_item[^"]*"[^>]*>/g;
+    while ((m = re2.exec(html))) {
+      const tag = m[0];
+      const idInTag = (tag.match(/id="cur(\d+)"/) || [])[1] || "";
+      const old = tag.match(/onclick="toOld\('(\d+)',\s*'(\d+)',\s*'(\d+)'/);
+      const kid = old ? old[2] : idInTag;
+      if (!kid || seen.has(kid)) continue;
+      const title = unescapeHtml((tag.match(/title="([^"]*)"/) || [])[1] || "");
+      seen.add(kid);
+      out.push({ knowledgeid: kid, number: "", title, label: title, href: "" });
+    }
   }
   return out;
 }
@@ -87,18 +100,27 @@ function extractBalanced(s, start) {
 }
 
 export function parseMArg(html) {
-  // 页面先有 mArg = ""; 再在 IIFE 里 mArg = {...}; 取带 { 的最后一次赋值
+  // 页面先有 mArg = ""; 再在 IIFE 里 mArg = {...}; 可能有多处赋值, 优先取含 attachments 的那个
   const re = /mArg\s*=\s*(\{)/g;
-  let m, last = null;
-  while ((m = re.exec(html))) last = m;
-  if (!last) return null;
-  const raw = extractBalanced(html, last.index + last[0].length - 1);
-  if (!raw) return null;
-  try { return JSON.parse(raw); } catch { return null; }
+  const positions = [];
+  let m;
+  while ((m = re.exec(html))) positions.push(m.index + m[0].length - 1);
+  if (!positions.length) return null;
+  let lastObj = null;
+  for (const start of positions) {
+    const raw = extractBalanced(html, start);
+    if (!raw) continue;
+    try {
+      const obj = JSON.parse(raw);
+      lastObj = obj;
+      if (obj && Array.isArray(obj.attachments)) return obj;
+    } catch {}
+  }
+  return lastObj;
 }
 
 function taskType(a) {
-  if (a.type === "video") return "video";
+  if (a.type === "video" || a.type === "audio" || (a.property || {}).module === "insertaudio") return "video";
   if (a.type === "document") return "document";
   if (a.type === "workid" || a.type === "work" || a.type === "exam") return "work";
   if ((a.property || {}).module === "insertbook") return "book";
@@ -113,9 +135,10 @@ export async function fetchCards({ courseId, classId, cpi, knowledgeid }) {
   });
   const mArg = parseMArg(r.text);
   if (!mArg) {
-    // 空章节: 服务端直接回「暂无内容」的壳页(无 iframe / 无 mArg), 不是解析失败
-    if (/暂无内容|暂无任务点/.test(r.text)) {
-      throw new Error(`本章暂无内容(服务端返回「暂无内容」, 该小节没有任何任务点) — knowledgeid=${knowledgeid}`);
+    // 空章节: 服务端直接回「暂无内容/暂无任务点」的壳页(无 iframe / 无 mArg), 不是解析失败。
+    // 返回 empty 标记, 让上层得到 tasks:[] 而不是误导性的 mArg 解析错误。
+    if (/暂无内容|暂无任务点|暂无章节内容|该章节无内容|本章节暂无/.test(r.text)) {
+      return { html: r.text, mArg: null, empty: true };
     }
     throw new Error(`knowledge/cards 未解析到 mArg (status=${r.status}, len=${r.text.length})`);
   }
@@ -132,7 +155,8 @@ async function cardsPace() {
 export async function listChapterTasks({ courseId, classId, cpi, knowledgeid }) {
   const _gate = await ensureLogin();
   if (_gate) return _gate;
-  const { mArg } = await fetchCards({ courseId, classId, cpi, knowledgeid });
+  const fc = await fetchCards({ courseId, classId, cpi, knowledgeid });
+  const mArg = fc.mArg || { attachments: [], defaults: {} };
   const d = mArg.defaults || {};
   const tasks = (mArg.attachments || []).map((a, i) => {
     const p = a.property || {};
@@ -175,6 +199,7 @@ export async function listChapterTasks({ courseId, classId, cpi, knowledgeid }) 
     knowledgeid,
     chapterName: mArg.knowledgename || "",
     courseName: mArg.coursename || "",
+    empty: !!fc.empty,
     defaults: {
       courseid: d.courseid || courseId,
       clazzId: d.clazzId || classId,
@@ -194,6 +219,7 @@ export async function listChapterTasks({ courseId, classId, cpi, knowledgeid }) 
 // 重新拉 mArg 校验某个 jobid 是否已完成
 export async function verifyTaskPassed({ courseId, classId, cpi, knowledgeid, jobid }) {
   const { mArg } = await fetchCards({ courseId, classId, cpi, knowledgeid });
+  if (!mArg) return null;
   const a = (mArg.attachments || []).find(x => String(x.jobid) === String(jobid));
   if (!a) return null;
   const type = taskType(a);
@@ -342,6 +368,10 @@ function stripTags(html) {
     .replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
     .replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function unescapeHtml(s) {
+  return String(s).replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
 }
 
 // 读取章节测验题目(只读)
