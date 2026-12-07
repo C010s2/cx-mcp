@@ -121,7 +121,7 @@ async function openCards(page, { courseId, classId, cpi, knowledgeid }) {
 }
 
 // 找到指定 jobid 的任务点元素; 点击后返回视频 iframe
-async function openVideoTask(page, jobid) {
+export async function openVideoTask(page, jobid, task = {}) {
   const info = await page.evaluate((jid) => {
     const frames = [...document.querySelectorAll("iframe.ans-attach-online, iframe.ans-module")];
     for (const f of frames) {
@@ -156,13 +156,38 @@ async function openVideoTask(page, jobid) {
     }, String(jobid));
   });
 
-  // 等播放器 iframe 出现
+  // 等播放器 iframe 出现 —— 必须绑定"被点击的那个 iframe 元素"自己的 frame。
+  // 一个 cards 页会同时加载本章所有 video 播放器 iframe, 且它们的 URL 完全相同
+  // (/ananas/modules/video/index.html?v=...), 因此 frames().find() 会一律命中第一个播放器:
+  // 本章第 2 个及以后的视频会读到上一条视频的进度(实测 1242s 的视频被按 2270.4s 判 not_passed)。
+  const wantD = Number(task.attDuration) || 0;
+  const durMatches = (d) => {
+    const n = Number(d);
+    if (!wantD) return true;                        // 无基准时长 → 不校验
+    if (!isFinite(n) || n <= 0) return false;       // 还没拿到时长
+    return Math.abs(n - wantD) <= Math.max(3, wantD * 0.03);
+  };
   let vframe = null;
-  for (let i = 0; i < 30; i++) {
+  let ownFrame = null;   // 元素自己的 frame(兜底: 时长拿不到时也比命中第一个播放器可靠)
+  for (let i = 0; i < 40; i++) {
     await sleep(700);
-    vframe = page.frames().find(f => /\/ananas\/modules\/video\/index\.html/.test(f.url()));
-    if (vframe) break;
+    let cand = null;
+    try { cand = await el.contentFrame(); } catch {}
+    if (cand && /\/ananas\/modules\/video\/index\.html/.test(cand.url())) {
+      if (!ownFrame) ownFrame = cand;
+      const st = await cand.evaluate(videoStateExpr()).catch(() => null);
+      if (st && durMatches(st.d)) { vframe = cand; break; }
+    }
+    if (!vframe) {
+      // 兜底: 元素 frame 失效时, 按上报时长在已出现的播放器 frame 中匹配
+      for (const f of page.frames()) {
+        if (!/\/ananas\/modules\/video\/index\.html/.test(f.url())) continue;
+        const st = await f.evaluate(videoStateExpr()).catch(() => null);
+        if (st && durMatches(st.d)) { vframe = f; break; }
+      }
+    }
   }
+  if (!vframe) vframe = ownFrame;
   if (!vframe) throw new Error("点击后未出现视频播放器 iframe");
   await vframe.waitForSelector("video", { timeout: 30000 });
   return vframe;
@@ -295,7 +320,7 @@ export async function playVideoTask(opts) {
   const { courseId, classId, cpi, knowledgeid, task, onState = () => {}, shouldStop = () => false, onCheckpoint = null } = opts;
   const page = await getPage();
   await openCards(page, { courseId, classId, cpi, knowledgeid });
-  const vframe = await openVideoTask(page, task.jobid);
+  const vframe = await openVideoTask(page, task.jobid, task);
   const state0 = await vframe.evaluate(videoStateExpr());
   onState({ phase: "player_loaded", duration: state0.d, ...state0 });
 
@@ -519,7 +544,7 @@ async function triggerBookChangePage(innerFrame, p) {
 export async function probeVideoTask({ courseId, classId, cpi, knowledgeid, task, play = true }) {
   const page = await getPage();
   await openCards(page, { courseId, classId, cpi, knowledgeid });
-  const vframe = await openVideoTask(page, task.jobid);
+  const vframe = await openVideoTask(page, task.jobid, task);
   if (play) {
     try {
       const video = await vframe.$("video");
